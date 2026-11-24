@@ -19,8 +19,8 @@
     "url": "https://github.com/Glurz/homebridge-sonos-control/issues"
   },
   "engines": {
-    "node": ">=18.0.0",
-    "homebridge": "^1.8.0 || ^2.0.0-beta.0"
+    "node": ">=20.0.0",
+    "homebridge": "^1.8.0 || ^2.0.0"
   },
   "main": "dist/index.js",
   "scripts": {
@@ -40,18 +40,19 @@
     "url": "https://ko-fi.com/glurz"
   },
   "dependencies": {
-    "@svrooij/sonos": "^2.6.0-beta.13",
-    "cron": "^4.4.0"
+    "@svrooij/sonos": "^2.7.0",
+    "cron": "^4.4.2"
   },
   "devDependencies": {
-    "@types/debug": "^4.1.12",
-    "@types/node": "^20.12.13",
-    "eslint": "^9.39.2",
-    "homebridge": "^1.8.0 || ^2.0.0-beta.0",
-    "nodemon": "^3.1.2",
-    "rimraf": "^5.0.7",
+    "@eslint/js": "^10.0.1",
+    "@types/debug": "^4.1.13",
+    "@types/node": "^20.19.43",
+    "eslint": "^10.15.0",
+    "homebridge": "^1.8.0 || ^2.0.0",
+    "nodemon": "^3.1.14",
+    "rimraf": "^6.1.4",
     "ts-node": "^10.9.2",
-    "typescript": "^5.4.5",
-    "typescript-eslint": "^8.50.0"
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
   }
 }

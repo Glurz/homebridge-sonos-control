@@ -27,5 +27,6 @@ There is no test suite.
 
 ## Conventions
 
-- ESM package (`"type": "module"`): runtime imports of local modules must use the `.js` extension (type-only imports currently omit it).
+- ESM package (`"type": "module"`): all relative imports (and deep imports into `@svrooij/sonos/lib/...`) need an explicit `.js` extension (`moduleResolution: NodeNext`).
 - When adding config options, update all three places together: `config.schema.json`, the parsing/validation in `platform.ts`, and the README tables.
+- **Config changes must be non-breaking.** Existing user configs must keep working unchanged: new options are optional with a default, and renamed/replaced options keep being accepted (see the `cronExpression` → `cronExpressions` migration in `parseConfiguration()`: map the legacy field and log a deprecation warning). A breaking config change requires an explicit decision by the maintainer — never introduce one silently; point it out and ask first.

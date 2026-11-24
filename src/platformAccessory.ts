@@ -1,11 +1,11 @@
 import {CharacteristicValue, PlatformAccessory, Service} from 'homebridge';
 import {SonosControlPlatform} from './platform.js';
-import {SonosSwitch} from './SonosSwitch';
+import {SonosSwitch} from './SonosSwitch.js';
 import {SonosDevice, SonosEvents} from '@svrooij/sonos/lib/index.js';
 import { Repeat } from '@svrooij/sonos/lib/models/index.js';
-import {ExtendedTransportState} from '@svrooij/sonos/lib/models';
-import {SonosSwitchTrack} from './SonosSwitchTrack';
-import {PreviousDeviceState} from './PreviousDeviceState';
+import {ExtendedTransportState} from '@svrooij/sonos/lib/models/index.js';
+import {SonosSwitchTrack} from './SonosSwitchTrack.js';
+import {PreviousDeviceState} from './PreviousDeviceState.js';
 
 
 /**

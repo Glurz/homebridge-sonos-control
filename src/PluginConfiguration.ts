@@ -1,4 +1,4 @@
-import {SonosSwitch} from './SonosSwitch';
+import {SonosSwitch} from './SonosSwitch.js';
 
 export interface PluginConfiguration {
   sonosDeviceIp: string | undefined;

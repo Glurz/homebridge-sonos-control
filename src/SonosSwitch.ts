@@ -1,4 +1,4 @@
-import {SonosSwitchTrack} from './SonosSwitchTrack';
+import {SonosSwitchTrack} from './SonosSwitchTrack.js';
 
 export interface SonosSwitch {
   name: string;

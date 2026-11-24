@@ -3,9 +3,9 @@ import {API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, 
 import {PLATFORM_NAME, PLUGIN_NAME} from './settings.js';
 import {SonosControlPlatformAccessory} from './platformAccessory.js';
 import {SonosDevice, SonosEvents, SonosManager} from '@svrooij/sonos/lib/index.js';
-import {SonosSwitch} from './SonosSwitch';
-import {PluginConfiguration} from './PluginConfiguration';
-import {Track} from '@svrooij/sonos/lib/models';
+import {SonosSwitch} from './SonosSwitch.js';
+import {PluginConfiguration} from './PluginConfiguration.js';
+import {Track} from '@svrooij/sonos/lib/models/index.js';
 import { CronJob } from 'cron';
 
 
