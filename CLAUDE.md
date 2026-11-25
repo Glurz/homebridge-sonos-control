@@ -2,31 +2,30 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project
-
-Homebridge plugin (platform `GlurzSonosControl`) that exposes HomeKit switches which play tracks or native notifications on Sonos speakers. Sonos access goes through `@svrooij/sonos`; scheduled triggers use `cron`. User-facing docs and config options are in `README.md`; the Homebridge UI form is defined in `config.schema.json`.
+Homebridge plugin (platform `GlurzSonosControl`): HomeKit switches that play tracks or native notifications on Sonos speakers via `@svrooij/sonos`. User docs/config options: `README.md`; UI form: `config.schema.json`.
 
 ## Commands
 
-- `npm run build` — clean `dist/` and compile with `tsc`
-- `npm run lint` — ESLint on `src/**/*.ts` with `--max-warnings=0` (any warning fails; CI runs lint + build on Node 18 and 20)
-- `npm run watch` — build, `npm link`, then nodemon recompiles and restarts `homebridge -I -D` on changes in `src/` (needs a local Homebridge setup and real Sonos devices on the network)
+- `npm run build` — clean `dist/` and compile
+- `npm run lint` — `--max-warnings=0`, any warning fails (CI: lint + build on Node 20/22/24). Not run by `watch`.
+- `npm run watch` — build, `npm link`, then nodemon recompiles and restarts Homebridge + UI on changes in `src/` (talks to real Sonos devices)
+- `npm run logs` — tail the Homebridge log (`test/hbConfig/homebridge.log`)
 
-There is no test suite.
+No test suite.
 
-## Architecture
+## Local test instance
 
-- `src/index.ts` registers `SonosControlPlatform` (`src/platform.ts`) with Homebridge.
-- **Platform** (`platform.ts`):
-  - `parseConfiguration()` maps raw `config.json` into the typed `PluginConfiguration` / `SonosSwitch` / `SonosSwitchTrack` interfaces and validates it (volume, seekPosition, stopAfter, IPs). Invalid values are logged and thrown; the constructor catches this and starts with no switches. It also handles legacy config: the pre-1.0 `notificationSwitches`/`trackSwitches` schema is rejected, and the single `cronExpression` field is migrated to `cronExpressions`.
-  - Discovery: a primary `SonosManager` (auto-discovery, or seeded from `sonosDeviceIp`) plus an optional secondary `SonosManager` for `secondarySonosDeviceIp`. One manager only discovers one Sonos generation, so the secondary one exists to support S1 and S2 at the same time. Only **group coordinators** are kept for playback.
-  - On `didFinishLaunching`, `restoreOrRegisterSwitches()` creates one accessory per configured switch (UUID derived from the switch **name**, so renaming creates a new accessory), creates cron jobs, and unregisters cached accessories that are no longer configured. Cron jobs are stopped on `shutdown`.
-- **Accessory** (`platformAccessory.ts`): one HomeKit Switch per configured switch. When it turns on, a random track is picked per matching coordinator device (matched by `sonosDeviceNames` against the device name):
-  - Native notification → `device.PlayNotificationAudioClip` (Sonos restores the previous state itself; not supported on S1).
-  - Non-native track → saves the device state and repeat mode, sets the URI, applies seek/volume/repeat, and plays. Transport-state listeners then handle `stopAfter` timers and, on `STOPPED`, reset the switch and restore the previous state. The state is only restored if the stored notification URI is still the current one; otherwise only the volume is restored.
+- `watch` runs `hb-service run -U ./test/hbConfig` with the project-local `homebridge` and `homebridge-config-ui-x` (no global install; the global `npm link` is how Homebridge finds the plugin). UI: http://127.0.0.1:8581. Debug/insecure mode come from `test/hbConfig/.uix-hb-service-homebridge-startup.json`, not CLI flags. Don't add `--stdout` — the UI's log view needs the log file.
+- `test/hbConfig/` holds the maintainer's real config, HomeKit pairing keys and accessory cache: gitignored, never commit or delete it.
+- `EADDRINUSE` on start means a leftover `hb-service`/`homebridge` process is running.
+- Dev needs Node ≥22.12 (Homebridge 2 / UI 5); the plugin itself supports Node ≥20 (`@types/node` stays on 20).
+- npm ≥11 only runs install scripts listed in `allowScripts` (`package.json`, pinned per version). After updating the UI or switching Node major: `npm install-scripts ls`, re-approve, `npm rebuild`.
+- Homebridge 1.x check: `npm run build && npx homebridge@1 -I -U ./test/hbConfig -D`.
 
 ## Conventions
 
-- ESM package (`"type": "module"`): all relative imports (and deep imports into `@svrooij/sonos/lib/...`) need an explicit `.js` extension (`moduleResolution: NodeNext`).
-- When adding config options, update all three places together: `config.schema.json`, the parsing/validation in `platform.ts`, and the README tables.
-- **Config changes must be non-breaking.** Existing user configs must keep working unchanged: new options are optional with a default, and renamed/replaced options keep being accepted (see the `cronExpression` → `cronExpressions` migration in `parseConfiguration()`: map the legacy field and log a deprecation warning). A breaking config change requires an explicit decision by the maintainer — never introduce one silently; point it out and ask first.
+- ESM with `moduleResolution: NodeNext`: relative imports and deep imports into `@svrooij/sonos/lib/...` need an explicit `.js` extension.
+- New config options: update `config.schema.json`, parsing/validation in `platform.ts`, and the README tables together.
+- **Config changes must be non-breaking.** Existing user configs must keep working: new options are optional with a default; renamed options stay accepted (pattern: `cronExpression` → `cronExpressions` in `parseConfiguration()`, mapped with a deprecation warning). A breaking change needs an explicit decision by the maintainer — point it out and ask first.
+- Accessory UUIDs are derived from the switch **name** — renaming a switch creates a new HomeKit accessory (breaks users' automations).
+- Two `SonosManager`s exist because one only discovers one Sonos generation; `secondarySonosDeviceIp` adds S1 alongside S2. Only group coordinators are used for playback.
