@@ -6,6 +6,7 @@ import { Repeat } from '@svrooij/sonos/lib/models/index.js';
 import {ExtendedTransportState} from '@svrooij/sonos/lib/models/index.js';
 import {SonosSwitchTrack} from './SonosSwitchTrack.js';
 import {PreviousDeviceState} from './PreviousDeviceState.js';
+import {SpeakerPlayback} from './SpeakerPlayback.js';
 
 
 export class SonosControlPlatformAccessory {
@@ -16,10 +17,6 @@ export class SonosControlPlatformAccessory {
     playing: false,
   };
 
-  private previousDeviceState: Map<string, PreviousDeviceState | undefined> = new Map();
-  private trackFromNotification: Map<string, string | undefined> = new Map();
-  private deviceStopTimers: Map<string, NodeJS.Timeout | undefined> = new Map();
-  private activePlayback: Map<string, () => Promise<void>> = new Map();
 
 
   constructor(
@@ -62,7 +59,6 @@ export class SonosControlPlatformAccessory {
 
   private playOnConfiguredDevices() {
     const sonosDevices = this.configuredDevices();
-    this.previousDeviceState.clear();
     sonosDevices.forEach(device => {
       // TODO: iterate through devices in parallel.
       const randomTrack = this.sonosSwitch.tracks[Math.floor(Math.random() * this.sonosSwitch.tracks.length)];
@@ -75,14 +71,34 @@ export class SonosControlPlatformAccessory {
     });
   }
 
+  private get playbacks() {
+    return this.platform.speakerPlaybacks;
+  }
+
   private stopOnConfiguredDevices() {
-    [...this.activePlayback.values()].forEach(stop => void stop());
+    [...this.playbacks.values()]
+      .filter(playback => playback.owner === this)
+      .forEach(playback => void this.stopAndRestore(playback));
+  }
+
+  private async stopAndRestore(playback: SpeakerPlayback) {
+    playback.end();
+    await this.stopDevice(playback.device);
+    await this.restorePreviousState(playback);
   }
 
   // Must never reject: an unhandled rejection restarts Homebridge.
   // Play/Stop/Seek go to device.AVTransportService directly: the library's device.Play() etc. target the group
   // coordinator, which is stale right after SetAVTransportURI has taken a group member out of its group.
   private async playTrack(device: SonosDevice, track: SonosSwitchTrack) {
+    let playback: SpeakerPlayback | undefined;
+    let stopTimer: NodeJS.Timeout | undefined;
+    const isCurrent = () => playback !== undefined && this.playbacks.get(device.Uuid) === playback;
+    const ensureCurrent = () => {
+      if (!isCurrent()) {
+        throw new Error('taken over by another switch');
+      }
+    };
     const trackStoppedListener = (state: ExtendedTransportState) => {
       if (state !== 'STOPPED') {
         return;
@@ -90,7 +106,7 @@ export class SonosControlPlatformAccessory {
       this.platform.log.debug('Running stopped listener.');
       endPlayback();
       this.resetSwitch();
-      void this.restorePreviousState(device);
+      void this.restorePreviousState(playback!);
     };
     const trackPlayingListener = (state: ExtendedTransportState) => {
       if (state !== 'PLAYING') {
@@ -99,15 +115,13 @@ export class SonosControlPlatformAccessory {
       device.Events.off(SonosEvents.CurrentTransportState, trackPlayingListener);
       device.Events.on(SonosEvents.CurrentTransportState, trackStoppedListener);
       if (track.stopAfter) {
-        const timer = setTimeout(() => void this.stopDevice(device), track.stopAfter);
-        this.deviceStopTimers.set(device.Uuid, timer);
+        stopTimer = setTimeout(() => void this.stopDevice(device), track.stopAfter);
       }
     };
     const endPlayback = () => {
       device.Events.off(SonosEvents.CurrentTransportState, trackPlayingListener);
       device.Events.off(SonosEvents.CurrentTransportState, trackStoppedListener);
-      this.clearStopTimer(device);
-      this.activePlayback.delete(device.Uuid);
+      clearTimeout(stopTimer);
     };
 
     try {
@@ -119,64 +133,90 @@ export class SonosControlPlatformAccessory {
         }
       }
 
-      this.activePlayback.set(device.Uuid, async () => {
-        endPlayback();
-        await this.stopDevice(device);
-        await this.restorePreviousState(device);
-      });
-      await this.savePreviousState(device);
+      const previous = this.playbacks.get(device.Uuid);
+      if (previous?.owner === this) {
+        this.platform.log.debug('Switch "%s" is already playing on device "%s".', this.sonosSwitch.name, device.Name);
+        return;
+      }
+      if (previous) {
+        this.platform.log.debug('Switch "%s" takes over device "%s".', this.sonosSwitch.name, device.Name);
+        previous.end();
+        previous.resetSwitch();
+      }
+      playback = {
+        owner: this,
+        device,
+        previousState: previous?.previousState ?? this.readState(device),
+        end: endPlayback,
+        resetSwitch: () => this.resetSwitch(),
+      };
+      this.playbacks.set(device.Uuid, playback);
+
+      await playback.previousState;
+      ensureCurrent();
       const played = await device.SetAVTransportURI(track.trackUri);
       this.platform.log.debug('Submitted new trackUri to device "%s" from switch "%s": %o',
         device.Name, this.sonosSwitch.name, played);
       if (track.seekPosition) {
+        ensureCurrent();
         await device.AVTransportService.Seek({ InstanceID: 0, Unit: 'REL_TIME', Target: track.seekPosition });
       }
       if (track.volume) {
+        ensureCurrent();
         this.platform.log.debug('Setting volume on device "%s" to %d', device.Name, track.volume);
         await device.SetVolume(track.volume);
       }
       if (track.repeatContinuously) {
+        ensureCurrent();
         await device.SetRepeat(Repeat.RepeatOne);
       }
 
+      ensureCurrent();
       device.Events.on(SonosEvents.CurrentTransportState, trackPlayingListener);
       await device.AVTransportService.Play({ InstanceID: 0, Speed: '1' });
     } catch (error) {
-      this.platform.log.error('Error while playing track on device "%s": %s', device.Name, error);
       endPlayback();
+      if (playback && !isCurrent()) {
+        return;
+      }
+      this.platform.log.error('Error while playing track on device "%s": %s', device.Name, error);
+      if (playback) {
+        this.playbacks.delete(device.Uuid);
+      }
       this.resetSwitch();
       return;
     }
 
     // Playback has started: a failure from here on must not cancel the listeners or the stopAfter timer.
-    await this.rememberPlayingTrack(device);
+    await this.rememberPlayingTrack(playback);
   }
 
-  private async rememberPlayingTrack(device: SonosDevice) {
+  private async rememberPlayingTrack(playback: SpeakerPlayback) {
+    const device = playback.device;
     try {
       const info = await device.AVTransportService.GetMediaInfo();
       this.platform.log.debug('Stored trackFromNotification %s on device "%s"', info.CurrentURI, device.Name);
-      this.trackFromNotification.set(device.Uuid, info.CurrentURI);
+      playback.pluginTrackUri = info.CurrentURI;
     } catch (error) {
       this.platform.log.error('Could not determine the playing track on device "%s", the previous state won\'t be restored: %s',
         device.Name, error);
     }
   }
 
-  private async restorePreviousState(device: SonosDevice) {
-    const previousState = this.previousDeviceState.get(device.Uuid);
-    if (!previousState) {
+  private async restorePreviousState(playback: SpeakerPlayback) {
+    const device = playback.device;
+    if (this.playbacks.get(device.Uuid) !== playback) {
       return;
     }
-    this.previousDeviceState.set(device.Uuid, undefined);
-    const notificationTrackId = this.trackFromNotification.get(device.Uuid);
-    if (!notificationTrackId) {
+    this.playbacks.delete(device.Uuid);
+    if (!playback.pluginTrackUri) {
       return;
     }
 
     try {
+      const previousState = await playback.previousState;
       const info = await device.AVTransportService.GetMediaInfo();
-      if (notificationTrackId === info.CurrentURI) {
+      if (playback.pluginTrackUri === info.CurrentURI) {
         // track finished playing or manually stopped
         const results = await Promise.allSettled([
           device.RestoreState(previousState.sonosState, 60),
@@ -202,28 +242,17 @@ export class SonosControlPlatformAccessory {
     }
   }
 
-  private clearStopTimer(device: SonosDevice) {
-    const timer = this.deviceStopTimers.get(device.Uuid);
-    if (timer) {
-      clearTimeout(timer);
-      this.deviceStopTimers.delete(device.Uuid);
-    }
-  }
-
   // Deferred: HAP stores a written value only after onSet has resolved, which would overwrite an earlier reset.
   private resetSwitch() {
     this.switchState.playing = false;
     setImmediate(() => this.sonosSwitchService.getCharacteristic(this.platform.Characteristic.On).updateValue(false));
   }
 
-  private async savePreviousState(device: SonosDevice) {
-    const previousState = this.previousDeviceState.get(device.Uuid);
-    if (previousState === undefined) {
-      const deviceState = await device.GetState();
-      const repeatMode = await device.GetRepeat();
-      this.previousDeviceState.set(device.Uuid, {sonosState: deviceState, repeatMode: repeatMode});
-      this.platform.log.debug('Stored current state of device "%s" for later restore: %s', device.Name, JSON.stringify(deviceState));
-    }
+  private async readState(device: SonosDevice): Promise<PreviousDeviceState> {
+    const sonosState = await device.GetState();
+    const repeatMode = await device.GetRepeat();
+    this.platform.log.debug('Stored current state of device "%s" for later restore: %s', device.Name, JSON.stringify(sonosState));
+    return {sonosState, repeatMode};
   }
 
   private playNotification(device: SonosDevice, randomTrack: SonosSwitchTrack) {

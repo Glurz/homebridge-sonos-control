@@ -20,36 +20,33 @@ function setup(switchOverrides: Partial<SonosSwitch> = {}, devices = [new FakeSo
     Characteristic,
     log,
     api: createApi(),
+    speakerPlaybacks: new Map(),
     get playableSonosDevices() {
       return [...devices];
     },
   };
-  const sonosSwitch: SonosSwitch = {
-    name: 'Test Switch',
-    sonosDeviceNames: ['Kitchen'],
-    onlyWhenPlaying: false,
-    cronExpressions: [],
-    tracks: [track()],
-    ...switchOverrides,
-  };
-  const accessory = new FakeAccessory(sonosSwitch.name, 'uuid:Test Switch');
-  const platformAccessory = new SonosControlPlatformAccessory(
-    platform as unknown as SonosControlPlatform, asAccessory(accessory), sonosSwitch);
-  const on = accessory.on;
 
-  const toggle = async (value: boolean) => {
-    await on.handleSet(value);
-    await flushPromises();
+  const addSwitch = (overrides: Partial<SonosSwitch> = {}) => {
+    const sonosSwitch: SonosSwitch = {
+      name: 'Test Switch',
+      sonosDeviceNames: ['Kitchen'],
+      onlyWhenPlaying: false,
+      cronExpressions: [],
+      tracks: [track()],
+      ...overrides,
+    };
+    const accessory = new FakeAccessory(sonosSwitch.name, `uuid:${sonosSwitch.name}`);
+    const platformAccessory = new SonosControlPlatformAccessory(
+      platform as unknown as SonosControlPlatform, asAccessory(accessory), sonosSwitch);
+    const on = accessory.on;
+    const toggle = async (value: boolean) => {
+      await on.handleSet(value);
+      await flushPromises();
+    };
+    return { on, platformAccessory, turnOn: () => toggle(true), turnOff: () => toggle(false) };
   };
 
-  return {
-    log,
-    device: devices[0],
-    on,
-    platformAccessory,
-    turnOn: () => toggle(true),
-    turnOff: () => toggle(false),
-  };
+  return { log, device: devices[0], addSwitch, ...addSwitch(switchOverrides) };
 }
 
 const savedState = (device: FakeSonosDevice) => device.GetState.mock.results[0].value;
@@ -398,6 +395,125 @@ describe('SonosControlPlatformAccessory', () => {
     });
   });
 
+  describe('triggered again while playing', () => {
+    it('keeps playing and restores the original state', async () => {
+      const { device, turnOn } = setup();
+
+      await turnOn();
+      const originalState = await savedState(device);
+      device.emitTransportState('PLAYING');
+
+      await turnOn(); // e.g. by a cron expression or a HomeKit scene
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.SetAVTransportURI).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Play).toHaveBeenCalledOnce();
+      expect(device.RestoreState).toHaveBeenCalledWith(originalState, 60);
+    });
+
+    it('keeps the running stopAfter timer', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, turnOn } = setup({ tracks: [track({ stopAfter: 2000 })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      vi.advanceTimersByTime(1500);
+      await turnOn();
+      vi.advanceTimersByTime(500);
+
+      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('another switch takes over the speaker', () => {
+    it('stops the first switch and restores the state from before the first switch', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, addSwitch, ...first } = setup({ tracks: [track({ stopAfter: 2000 })] });
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+
+      await first.turnOn();
+      const originalState = await savedState(device);
+      device.emitTransportState('PLAYING');
+      await second.turnOn();
+      device.emitTransportState('PLAYING');
+      vi.advanceTimersByTime(2000);
+
+      expect(first.on.value).toBe(false);
+      expect(second.on.value).toBe(true);
+      expect(device.currentUri).toBe('spotify:track:doorbell');
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled(); // the first switch's stopAfter
+
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.GetState).toHaveBeenCalledOnce();
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+      expect(device.RestoreState).toHaveBeenCalledWith(originalState, 60);
+      expect(second.on.value).toBe(false);
+    });
+
+    it('takes over while the first switch is still starting', async () => {
+      const { device, addSwitch, ...first } = setup();
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+
+      const firstTurnOn = first.turnOn();
+      await second.turnOn();
+      await firstTurnOn;
+
+      expect(device.GetState).toHaveBeenCalledOnce();
+      expect(device.SetAVTransportURI).toHaveBeenCalledOnce();
+      expect(device.SetAVTransportURI).toHaveBeenCalledWith('spotify:track:doorbell');
+      expect(first.on.value).toBe(false);
+    });
+
+    it('is not stopped when the first switch is turned off afterwards', async () => {
+      const { device, addSwitch, ...first } = setup();
+      const second = addSwitch({ name: 'Doorbell' });
+
+      await first.turnOn();
+      device.emitTransportState('PLAYING');
+      await second.turnOn();
+      await first.turnOff();
+
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(second.on.value).toBe(true);
+    });
+
+    it('takes over while the first switch is being turned off', async () => {
+      const { device, addSwitch, ...first } = setup();
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+
+      await first.turnOn();
+      const originalState = await savedState(device);
+      device.emitTransportState('PLAYING');
+      const firstTurnOff = first.turnOff();
+      await second.turnOn();
+      await firstTurnOff;
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+      expect(device.RestoreState).toHaveBeenCalledWith(originalState, 60);
+    });
+
+    it('only takes over the shared speaker', async () => {
+      const kitchen = new FakeSonosDevice('Kitchen');
+      const office = new FakeSonosDevice('Office');
+      const { addSwitch, ...first } = setup({}, [kitchen, office]);
+      const second = addSwitch({ name: 'Doorbell', sonosDeviceNames: ['Kitchen', 'Office'] });
+
+      await first.turnOn();
+      kitchen.emitTransportState('PLAYING');
+      await second.turnOn();
+
+      expect(kitchen.AVTransportService.Play).toHaveBeenCalledTimes(2);
+      expect(office.AVTransportService.Play).toHaveBeenCalledOnce();
+      expect(kitchen.GetState).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('devices', () => {
     it('only plays on the devices configured for the switch', async () => {
       const kitchen = new FakeSonosDevice('Kitchen');
@@ -599,21 +715,6 @@ describe('SonosControlPlatformAccessory', () => {
       vi.advanceTimersByTime(2000);
 
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
-    });
-
-    it.fails('restores the original state when the switch is triggered again while the track is playing', async () => {
-      const { device, turnOn } = setup();
-
-      await turnOn();
-      const originalState = await savedState(device);
-      device.emitTransportState('PLAYING');
-
-      await turnOn(); // e.g. by a cron expression or a second tap
-      device.emitTransportState('PLAYING');
-      device.emitTransportState('STOPPED');
-      await flushPromises();
-
-      expect(device.RestoreState).toHaveBeenCalledWith(originalState, 60);
     });
   });
 });

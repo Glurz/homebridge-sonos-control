@@ -2,6 +2,7 @@ import {API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, 
 
 import {PLATFORM_NAME, PLUGIN_NAME} from './settings.js';
 import {SonosControlPlatformAccessory} from './platformAccessory.js';
+import {SpeakerPlayback} from './SpeakerPlayback.js';
 import {SonosDevice, SonosEvents, SonosManager} from '@svrooij/sonos/lib/index.js';
 import {SonosSwitch} from './SonosSwitch.js';
 import {PluginConfiguration} from './PluginConfiguration.js';
@@ -17,6 +18,9 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
       .flatMap(manager => this.devicesOf(manager))
       .filter(device => !this.isStereoPartner(device));
   }
+
+  // Shared by all switches, so a switch taking over a speaker restores the state from before the first plugin track.
+  readonly speakerPlaybacks = new Map<string, SpeakerPlayback>();
 
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
