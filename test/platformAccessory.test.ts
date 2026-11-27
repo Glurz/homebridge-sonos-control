@@ -3,7 +3,9 @@ import { SonosControlPlatformAccessory } from '../src/platformAccessory.js';
 import type { SonosControlPlatform } from '../src/platform.js';
 import type { SonosSwitch } from '../src/SonosSwitch.js';
 import type { SonosSwitchTrack } from '../src/SonosSwitchTrack.js';
-import { asAccessory, Characteristic, createLog, FakeAccessory, FakeSonosDevice, flushPromises, Service } from './fakes.js';
+import {
+  asAccessory, Characteristic, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises, HAPStatus, HapStatusError, Service,
+} from './fakes.js';
 
 const PLUGIN_TRACK = 'spotify:track:plugin-track';
 
@@ -17,6 +19,7 @@ function setup(switchOverrides: Partial<SonosSwitch> = {}, devices = [new FakeSo
     Service,
     Characteristic,
     log,
+    api: createApi(),
     get playableSonosDevices() {
       return [...devices];
     },
@@ -35,8 +38,7 @@ function setup(switchOverrides: Partial<SonosSwitch> = {}, devices = [new FakeSo
   const on = accessory.on;
 
   const toggle = async (value: boolean) => {
-    on.updateValue(value);
-    await on.setHandler!(value);
+    await on.handleSet(value);
     await flushPromises();
   };
 
@@ -341,6 +343,61 @@ describe('SonosControlPlatformAccessory', () => {
     });
   });
 
+  describe('no configured device available', () => {
+    const notResponding = expect.objectContaining({ hapStatus: HAPStatus.SERVICE_COMMUNICATION_FAILURE });
+
+    it('reports "No Response" and keeps the switch off when it is turned on', async () => {
+      const { log, on } = setup({ sonosDeviceNames: ['Bedroom'] });
+
+      await expect(on.handleSet(true)).rejects.toThrow(HapStatusError);
+      await expect(on.handleSet(true)).rejects.toEqual(notResponding);
+
+      expect(on.value).toBe(false);
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('was found'), 'Test Switch', 'Bedroom');
+    });
+
+    it('reports "No Response" on read until a configured device appears', async () => {
+      const devices: FakeSonosDevice[] = [];
+      const { on } = setup({}, devices);
+
+      await expect(on.getHandler!()).rejects.toEqual(notResponding);
+
+      devices.push(new FakeSonosDevice('Kitchen'));
+      expect(await on.getHandler!()).toBe(false);
+    });
+
+    it('can still be turned off', async () => {
+      const { on, turnOff } = setup({ sonosDeviceNames: ['Bedroom'] });
+
+      await turnOff();
+
+      expect(on.value).toBe(false);
+    });
+
+    it('only warns when triggered by a cron expression', async () => {
+      const { log, on, platformAccessory } = setup({ sonosDeviceNames: ['Bedroom'] });
+
+      platformAccessory.turnOnByCron();
+      await flushPromises();
+
+      expect(on.value).toBe(false);
+      expect(log.warn).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('cron', () => {
+    it('turns the switch on and plays', async () => {
+      const { device, on, platformAccessory } = setup();
+
+      platformAccessory.turnOnByCron();
+      await flushPromises();
+
+      expect(on.value).toBe(true);
+      expect(await on.getHandler!()).toBe(true);
+      expect(device.AVTransportService.Play).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('devices', () => {
     it('only plays on the devices configured for the switch', async () => {
       const kitchen = new FakeSonosDevice('Kitchen');
@@ -502,14 +559,6 @@ describe('SonosControlPlatformAccessory', () => {
   });
 
   describe('known bugs', () => {
-    it.fails('resets the switch when no configured device was found', async () => {
-      const { on, turnOn } = setup({ sonosDeviceNames: ['Bedroom'] });
-
-      await turnOn();
-
-      expect(on.value).toBe(false);
-    });
-
     it.fails('restores the state when the track stops before the plugin stored the playing track', async () => {
       const { device, turnOn } = setup();
       // Very short track: PLAYING and STOPPED arrive before Play() has resolved.

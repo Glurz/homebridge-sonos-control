@@ -50,8 +50,6 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
       .then((successful) => {
         if (!successful) {
           this.log.error('Failed to discover Sonos devices.');
-          new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
-          return;
         }
       });
 
@@ -165,10 +163,8 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
           const job = CronJob.from({
             cronTime: cronExpression,
             onTick: () => {
-              platformAccessory.turnOnSwitchState();
-              platformAccessory.setOn(true).then(() => {
-                this.log.debug('Switch %s triggered by cron expression.', configuredSwitch.name);
-              });
+              this.log.debug('Switch %s triggered by cron expression.', configuredSwitch.name);
+              platformAccessory.turnOnByCron();
             },
             start: true,
           });

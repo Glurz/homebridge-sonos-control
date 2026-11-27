@@ -47,13 +47,21 @@ export class SonosControlPlatformAccessory {
     return this.platform.playableSonosDevices.filter(device => this.sonosSwitch.sonosDeviceNames.includes(device.Name));
   }
 
+  private noDeviceAvailable() {
+    return this.configuredDevices().length === 0;
+  }
+
+  private notRespondingError() {
+    return new this.platform.api.hap.HapStatusError(this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+
+  private warnNoDeviceAvailable() {
+    this.platform.log.warn('None of the devices configured in switch "%s" was found: %s',
+      this.sonosSwitch.name, this.sonosSwitch.sonosDeviceNames.join(', '));
+  }
+
   private playOnConfiguredDevices() {
     const sonosDevices = this.configuredDevices();
-
-    if (sonosDevices.length === 0) {
-      this.platform.log.debug('Configured device names in switch "%s" didn\'t match any Sonos device names.', this.sonosSwitch.name);
-      return;
-    }
     this.previousDeviceState.clear();
     sonosDevices.forEach(device => {
       // TODO: iterate through devices in parallel.
@@ -202,9 +210,10 @@ export class SonosControlPlatformAccessory {
     }
   }
 
+  // Deferred: HAP stores a written value only after onSet has resolved, which would overwrite an earlier reset.
   private resetSwitch() {
-    this.sonosSwitchService.getCharacteristic(this.platform.Characteristic.On).updateValue(false);
     this.switchState.playing = false;
+    setImmediate(() => this.sonosSwitchService.getCharacteristic(this.platform.Characteristic.On).updateValue(false));
   }
 
   private async savePreviousState(device: SonosDevice) {
@@ -230,11 +239,22 @@ export class SonosControlPlatformAccessory {
     }).finally(() => this.resetSwitch());
   }
 
-  turnOnSwitchState () {
+  turnOnByCron() {
+    if (this.noDeviceAvailable()) {
+      this.warnNoDeviceAvailable();
+      return;
+    }
     this.sonosSwitchService.getCharacteristic(this.platform.Characteristic.On).updateValue(true);
+    this.switchState.playing = true;
+    this.playOnConfiguredDevices();
   }
 
+  // Throwing makes the Home app show "No Response"; HAP then keeps the switch off.
   async setOn(value: CharacteristicValue) {
+    if (value && this.noDeviceAvailable()) {
+      this.warnNoDeviceAvailable();
+      throw this.notRespondingError();
+    }
     this.switchState.playing = value as boolean;
     if (value) {
       this.playOnConfiguredDevices();
@@ -244,6 +264,9 @@ export class SonosControlPlatformAccessory {
   }
 
   async getOn(): Promise<CharacteristicValue> {
+    if (this.noDeviceAvailable()) {
+      throw this.notRespondingError();
+    }
     return this.switchState.playing;
   }
 

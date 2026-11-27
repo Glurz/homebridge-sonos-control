@@ -37,6 +37,12 @@ export class FakeCharacteristic {
     this.value = value;
     return this;
   }
+
+  // Like HAP-NodeJS: the value is only stored after the handler succeeded.
+  async handleSet(value: unknown) {
+    await this.setHandler!(value);
+    this.value = value;
+  }
 }
 
 export class FakeService {
@@ -95,14 +101,22 @@ export function createLog() {
 
 export type FakeLog = ReturnType<typeof createLog>;
 
+export class HapStatusError extends Error {
+  constructor(public readonly hapStatus: number) {
+    super(`HAP status ${hapStatus}`);
+  }
+}
+
+export const HAPStatus = { SERVICE_COMMUNICATION_FAILURE: -70402 } as const;
+
 export function createApi() {
   return Object.assign(new EventEmitter(), {
     hap: {
       Service,
       Characteristic,
       uuid: { generate: (name: string) => `uuid:${name}` },
-      HapStatusError: class extends Error {},
-      HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 },
+      HapStatusError,
+      HAPStatus,
     },
     platformAccessory: FakeAccessory,
     registerPlatformAccessories: vi.fn(),
@@ -203,4 +217,8 @@ export class FakeSonosDevice {
   }
 }
 
-export const flushPromises = () => new Promise<void>(resolve => setImmediate(resolve));
+const nextTick = () => new Promise<void>(resolve => setImmediate(resolve));
+export const flushPromises = async () => {
+  await nextTick();
+  await nextTick();
+};
