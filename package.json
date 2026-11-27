@@ -24,11 +24,14 @@
   },
   "main": "dist/index.js",
   "scripts": {
-    "lint": "eslint src/**/*.ts --max-warnings=0",
+    "lint": "eslint src/**/*.ts test/**/*.ts vitest.config.ts --max-warnings=0",
     "watch": "npm run build && npm link && nodemon",
     "build": "rimraf ./dist && tsc",
-    "prepublishOnly": "npm run lint && npm run build",
-    "logs": "tail -n 100 -F test/hbConfig/homebridge.log"
+    "prepublishOnly": "npm run lint && npm test && npm run build",
+    "logs": "tail -n 100 -F test/hbConfig/homebridge.log",
+    "test": "tsc -p test && vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
   },
   "keywords": [
     "homebridge-plugin",
@@ -48,6 +51,7 @@
     "@eslint/js": "^10.0.1",
     "@types/debug": "^4.1.13",
     "@types/node": "^20.19.43",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.15.0",
     "homebridge": "^1.8.0 || ^2.0.0",
     "homebridge-config-ui-x": "^5.30.1",
@@ -55,12 +59,14 @@
     "rimraf": "^6.1.4",
     "ts-node": "^10.9.2",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^4.1.12"
   },
   "allowScripts": {
     "@homebridge/node-pty-prebuilt-multiarch@0.15.0": true,
     "macos-temperature-sensor@2.1.1": true,
     "osx-temperature-sensor@1.0.8": true,
-    "@scarf/scarf": false
+    "@scarf/scarf": false,
+    "fsevents": false
   }
 }

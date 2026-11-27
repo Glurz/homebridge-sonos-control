@@ -9,25 +9,22 @@ import {Track} from '@svrooij/sonos/lib/models/index.js';
 import { CronJob } from 'cron';
 
 
-/**
- * HomebridgePlatform
- * This class is the main constructor for your plugin, this is where you should
- * parse the user config and discover/register accessories with Homebridge.
- */
 export class SonosControlPlatform implements DynamicPlatformPlugin {
 
-  get getDiscoveredSonosCoordinatorDevices(): Array<SonosDevice> {
-    return [...this.discoveredSonosCoordinatorDevices];
+  // Read live at trigger time: the library keeps devices and group membership up to date.
+  get playableSonosDevices(): Array<SonosDevice> {
+    return [this.sonosManager, this.secondarySonosManager]
+      .flatMap(manager => this.devicesOf(manager))
+      .filter(device => !this.isStereoPartner(device));
   }
 
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
-  // this is used to track restored cached accessories
   private readonly accessories: PlatformAccessory[] = [];
   private readonly sonosManager: SonosManager;
   private readonly secondarySonosManager: SonosManager | undefined;
-  private readonly discoveredSonosCoordinatorDevices: Set<SonosDevice>;
+  private readonly registeredDevices = new WeakSet<SonosDevice>();
   private readonly pluginConfiguration: PluginConfiguration;
   private cronJobs: Array<CronJob> = [];
 
@@ -39,7 +36,6 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
     this.sonosManager = new SonosManager();
-    this.discoveredSonosCoordinatorDevices = new Set();
     try {
       this.pluginConfiguration = this.parseConfiguration();
     } catch (_error) {
@@ -61,55 +57,55 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
 
     this.log.debug('Finished initializing platform:', this.config.name);
 
-    // Homebridge 1.8.0 introduced a `log.success` method that can be used to log success messages
-    // For users that are on a version prior to 1.8.0, we need a 'polyfill' for this method
+    // log.success only exists since Homebridge 1.8.0
     if (!log.success) {
       log.success = log.info;
     }
 
-    // When this event is fired it means Homebridge has restored all cached accessories from disk.
-    // Dynamic Platform plugins should only register new accessories after this event was fired,
-    // in order to ensure they weren't added to homebridge already. This event can also be used
-    // to start discovery of new accessories.
     this.api.on('didFinishLaunching', () => {
       log.debug('Executed didFinishLaunching callback');
-      // run the method to discover / register your devices as accessories
       this.restoreOrRegisterSwitches();
     });
 
     this.api.on('shutdown', this.shutdown.bind(this));
   }
 
-  /**
-   * This function is invoked when homebridge restores cached accessories from disk at startup.
-   * It should be used to set up event handlers for characteristics and update respective values.
-   */
   configureAccessory(accessory: PlatformAccessory) {
     this.log.info('Loading accessory from cache:', accessory.displayName);
-
-    // add the restored accessory to the accessories cache, so we can track if it has already been registered
     this.accessories.push(accessory);
   }
 
-  private registerCoordinatorDevice(device: SonosDevice) {
+  private devicesOf(manager: SonosManager | undefined): Array<SonosDevice> {
+    try {
+      return manager ? [...manager.Devices] : [];
+    } catch {
+      return []; // Devices throws before a successful discovery
+    }
+  }
+
+  // The second speaker of a stereo pair is listed as a group member with the same name as its coordinator.
+  private isStereoPartner(device: SonosDevice) {
+    return !device.IsCoordinator && device.Coordinator.Name === device.Name;
+  }
+
+  private registerDevice(device: SonosDevice) {
+    if (this.registeredDevices.has(device)) {
+      return;
+    }
+    this.registeredDevices.add(device);
     this.log.info('Found device "%s" in group "%s". Is coordinator: %s',
       device.Name, device.GroupName ?? 'No group', device.IsCoordinator);
+    device.Events.on(SonosEvents.CurrentTransportState, (state: string) => {
+      this.log.debug('Transport state changed to %s on device "%s"', state, device.Name);
+    });
+    device.Events.on(SonosEvents.CurrentTrackMetadata, (data: Track) => {
+      this.log.debug('Current track metadata on device "%s": %s', device.Name, JSON.stringify(data));
+    });
+  }
 
-    if (device.IsCoordinator) {
-      const transportStateListener = (state: string) => {
-        this.log.debug('Transport state changed to %s on device "%s"', state, device.Name);
-      };
-      if (!device.Events.listeners(SonosEvents.CurrentTransportState).includes(transportStateListener)) {
-        device.Events.on(SonosEvents.CurrentTransportState, transportStateListener);
-      }
-      const metaDataListener = (data: Track) => {
-        this.log.debug('Current track metadata on device "%s": %s', device.Name, JSON.stringify(data));
-      };
-      if (!device.Events.listeners(SonosEvents.CurrentTrackMetadata).includes(metaDataListener)) {
-        device.Events.on(SonosEvents.CurrentTrackMetadata, metaDataListener);
-      }
-      this.discoveredSonosCoordinatorDevices.add(device);
-    }
+  private watchDevices(manager: SonosManager) {
+    this.devicesOf(manager).forEach(device => this.registerDevice(device));
+    manager.OnNewDevice(device => this.registerDevice(device));
   }
 
   async discoverSonosDevices(): Promise<boolean> {
@@ -121,21 +117,20 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
         this.log.info('Initializing Sonos by auto discovery...');
         await this.sonosManager.InitializeWithDiscovery(10);
       }
-
-      this.sonosManager.Devices.forEach(device => this.registerCoordinatorDevice(device));
+      this.watchDevices(this.sonosManager);
 
       if (this.secondarySonosManager && this.pluginConfiguration.secondarySonosDeviceIp) {
         try {
           this.log.info('Discovering Sonos additional devices by secondary IP %s...', this.pluginConfiguration.secondarySonosDeviceIp);
           await this.secondarySonosManager.InitializeFromDevice(this.pluginConfiguration.secondarySonosDeviceIp);
-          this.secondarySonosManager.Devices.forEach(device => this.registerCoordinatorDevice(device));
+          this.watchDevices(this.secondarySonosManager);
         } catch (error) {
           this.log.error('Error while discovering S1 devices: ', error);
         }
       }
 
-      if (this.discoveredSonosCoordinatorDevices.size === 0) {
-        this.log.warn('No Sonos coordinator devices found.');
+      if (this.playableSonosDevices.length === 0) {
+        this.log.warn('No Sonos devices found.');
         return false;
       }
       return true;
@@ -155,20 +150,13 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
 
       let platformAccessory: SonosControlPlatformAccessory;
       if (existingAccessory) {
-        // the accessory already exists
         this.log.debug('Restoring existing accessory from cache:', existingAccessory.displayName);
         platformAccessory= new SonosControlPlatformAccessory(this, existingAccessory, configuredSwitch);
-
       } else {
-        // the accessory does not yet exist, so we need to create it
         this.log.debug('Adding new accessory:', configuredSwitch.name);
-
-        // create a new accessory
         const accessory = new this.api.platformAccessory(configuredSwitch.name, uuid);
         accessory.context.device = configuredSwitch;
         platformAccessory= new SonosControlPlatformAccessory(this, accessory, configuredSwitch);
-
-        // link the accessory to your platform
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
 
@@ -191,7 +179,6 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
       });
     }
 
-    // remove accessories that are no longer configured
     this.accessories.forEach(accessory => {
       if (!configuredUUIDs.includes(accessory.UUID)) {
         this.log.debug(`🗑 Removing non-existing accessory: ${accessory.displayName}`);

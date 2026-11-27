@@ -7,11 +7,12 @@ Homebridge plugin (platform `GlurzSonosControl`): HomeKit switches that play tra
 ## Commands
 
 - `npm run build` — clean `dist/` and compile
-- `npm run lint` — `--max-warnings=0`, any warning fails (CI: lint + build on Node 20/22/24). Not run by `watch`.
+- `npm run lint` — `--max-warnings=0`, any warning fails (CI: lint + test + build on Node 20/22/24). Not run by `watch`.
+- `npm test` — type-check tests (`test/tsconfig.json`) + Vitest; `npm run test:watch`, `npm run test:coverage`. Single test: `npx vitest run -t "<name>"`.
 - `npm run watch` — build, `npm link`, then nodemon recompiles and restarts Homebridge + UI on changes in `src/` (talks to real Sonos devices)
 - `npm run logs` — tail the Homebridge log (`test/hbConfig/homebridge.log`)
 
-No test suite.
+Tests (`test/*.test.ts`) use fakes from `test/fakes.ts` instead of real Homebridge/Sonos; Sonos transport events are emitted explicitly via `FakeSonosDevice.emitTransportState()`. Vitest stays on 4.x while Node 20 is supported (Vitest 5 needs Node ≥22.12). Known bugs are documented as `it.fails` tests (expected behavior) — when fixing one, drop `.fails`.
 
 ## Local test instance
 
@@ -28,4 +29,6 @@ No test suite.
 - New config options: update `config.schema.json`, parsing/validation in `platform.ts`, and the README tables together.
 - **Config changes must be non-breaking.** Existing user configs must keep working: new options are optional with a default; renamed options stay accepted (pattern: `cronExpression` → `cronExpressions` in `parseConfiguration()`, mapped with a deprecation warning). A breaking change needs an explicit decision by the maintainer — point it out and ask first.
 - Accessory UUIDs are derived from the switch **name** — renaming a switch creates a new HomeKit accessory (breaks users' automations).
-- Two `SonosManager`s exist because one only discovers one Sonos generation; `secondarySonosDeviceIp` adds S1 alongside S2. Only group coordinators are used for playback.
+- Two `SonosManager`s exist because one only discovers one Sonos generation; `secondarySonosDeviceIp` adds S1 alongside S2. Devices are read live from the managers at trigger time (`playableSonosDevices`), never snapshotted; the second speaker of a stereo pair (non-coordinator with the coordinator's name) is skipped.
+- Group members are played on directly: Sonos takes a member out of its group on `SetAVTransportURI`, and `RestoreState` puts it back. Always use `device.AVTransportService.Play/Stop/Seek` — the library's `device.Play()/Stop()/SeekPosition()` target the group coordinator, which is stale right after the ungroup (verified on real devices).
+- Turning a switch off only stops tracks the plugin started itself (`activePlayback`), never other music or native notifications.

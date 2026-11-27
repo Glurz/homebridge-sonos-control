@@ -137,3 +137,4 @@ web_modules/
 CLAUDE.md
 .claude
 test
+vitest.config.ts

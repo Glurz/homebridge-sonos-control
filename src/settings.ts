@@ -1,9 +1,5 @@
-/**
- * This is the name of the platform that users will use to register the plugin in the Homebridge config.json
- */
+// Referenced as "platform" in users' config.json — renaming it breaks existing configs.
 export const PLATFORM_NAME = 'GlurzSonosControl';
 
-/**
- * This must match the name of your plugin as defined the package.json
- */
+// Must match "name" in package.json.
 export const PLUGIN_NAME = 'homebridge-sonos-control';
