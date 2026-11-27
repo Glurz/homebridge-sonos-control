@@ -1,13 +1,33 @@
 import {CharacteristicValue, PlatformAccessory, Service} from 'homebridge';
 import {SonosControlPlatform} from './platform.js';
 import {SonosSwitch} from './SonosSwitch.js';
-import {SonosDevice, SonosEvents} from '@svrooij/sonos/lib/index.js';
+import {MetaDataHelper, SonosDevice, SonosEvents} from '@svrooij/sonos/lib/index.js';
 import { Repeat } from '@svrooij/sonos/lib/models/index.js';
 import {ExtendedTransportState} from '@svrooij/sonos/lib/models/index.js';
 import {SonosSwitchTrack} from './SonosSwitchTrack.js';
 import {PreviousDeviceState} from './PreviousDeviceState.js';
 import {SpeakerPlayback} from './SpeakerPlayback.js';
+import {SonosState} from '@svrooij/sonos/lib/models/sonos-state.js';
 
+
+// @svrooij/sonos 2.7.0 writes metadata values into the DIDL-Lite XML unescaped, and Sonos rejects the restore
+// with "402 Invalid args" when e.g. a TuneIn cover URL contains "&" (verified on real devices).
+// Fixed in 2.7.1, where escaping here as well would double-escape.
+const libraryEscapesMetadata = MetaDataHelper.TrackToMetaData({Title: '&'}).includes('&amp;');
+
+function withEscapedMetadata(state: SonosState): SonosState {
+  const metadata = state.mediaInfo.CurrentURIMetaData;
+  if (libraryEscapesMetadata || typeof metadata !== 'object' || metadata === null) {
+    return state;
+  }
+  const escaped = Object.fromEntries(Object.entries(metadata)
+    .map(([key, value]) => [key, typeof value === 'string' ? escapeXml(value) : value]));
+  return {...state, mediaInfo: {...state.mediaInfo, CurrentURIMetaData: escaped}};
+}
+
+function escapeXml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
 
 export class SonosControlPlatformAccessory {
 
@@ -219,7 +239,7 @@ export class SonosControlPlatformAccessory {
       if (playback.pluginTrackUri === info.CurrentURI) {
         // track finished playing or manually stopped
         const results = await Promise.allSettled([
-          device.RestoreState(previousState.sonosState, 60),
+          device.RestoreState(withEscapedMetadata(previousState.sonosState), 60),
           device.SetRepeat(previousState.repeatMode),
         ]);
         results

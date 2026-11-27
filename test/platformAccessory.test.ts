@@ -13,7 +13,11 @@ function track(overrides: Partial<SonosSwitchTrack> = {}): SonosSwitchTrack {
   return { trackUri: PLUGIN_TRACK, isNativeNotification: false, repeatContinuously: false, ...overrides };
 }
 
-function setup(switchOverrides: Partial<SonosSwitch> = {}, devices = [new FakeSonosDevice('Kitchen')]) {
+function setup(
+  switchOverrides: Partial<SonosSwitch> = {},
+  devices = [new FakeSonosDevice('Kitchen')],
+  AccessoryClass = SonosControlPlatformAccessory,
+) {
   const log = createLog();
   const platform = {
     Service,
@@ -36,7 +40,7 @@ function setup(switchOverrides: Partial<SonosSwitch> = {}, devices = [new FakeSo
       ...overrides,
     };
     const accessory = new FakeAccessory(sonosSwitch.name, `uuid:${sonosSwitch.name}`);
-    const platformAccessory = new SonosControlPlatformAccessory(
+    const platformAccessory = new AccessoryClass(
       platform as unknown as SonosControlPlatform, asAccessory(accessory), sonosSwitch);
     const on = accessory.on;
     const toggle = async (value: boolean) => {
@@ -392,6 +396,70 @@ describe('SonosControlPlatformAccessory', () => {
       expect(on.value).toBe(true);
       expect(await on.getHandler!()).toBe(true);
       expect(device.AVTransportService.Play).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('restoring metadata', () => {
+    it('escapes metadata values, which the library sends unescaped', async () => {
+      const { device, turnOn } = setup();
+      const coverUrl = 'https://example.com/image?w=60&image=logo.png&partnerId=tunein';
+      device.GetState.mockResolvedValueOnce({
+        volume: 25,
+        transportState: 'PLAYING',
+        mediaInfo: {
+          CurrentURI: 'x-sonosapi-stream:tunein%3a9464?sid=303&flags=8232&sn=2',
+          CurrentURIMetaData: { Title: 'Simon & Garfunkel <live>', AlbumArtUri: coverUrl, ItemId: -1 },
+        },
+      } as never);
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      type RestoredState = { mediaInfo: { CurrentURI: string, CurrentURIMetaData: unknown } };
+      const restored = device.RestoreState.mock.calls[0][0] as RestoredState;
+      expect(restored.mediaInfo.CurrentURI).toBe('x-sonosapi-stream:tunein%3a9464?sid=303&flags=8232&sn=2');
+      expect(restored.mediaInfo.CurrentURIMetaData).toEqual({
+        Title: 'Simon &amp; Garfunkel &lt;live&gt;',
+        AlbumArtUri: 'https://example.com/image?w=60&amp;image=logo.png&amp;partnerId=tunein',
+        ItemId: -1,
+      });
+    });
+
+    it('leaves escaping to the library when it escapes itself (2.7.1+)', async () => {
+      vi.resetModules();
+      const library = await import('@svrooij/sonos/lib/index.js');
+      vi.spyOn(library.MetaDataHelper, 'TrackToMetaData').mockReturnValue('<dc:title>&amp;</dc:title>');
+      const { SonosControlPlatformAccessory: WithNewerLibrary } = await import('../src/platformAccessory.js');
+      const { device, turnOn } = setup({}, undefined, WithNewerLibrary);
+      const state = {
+        volume: 25,
+        transportState: 'PLAYING',
+        mediaInfo: { CurrentURI: 'x-sonosapi-stream:tunein%3a9464', CurrentURIMetaData: { Title: 'Simon & Garfunkel' } },
+      };
+      device.GetState.mockResolvedValueOnce(state as never);
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).toHaveBeenCalledWith(state, 60);
+    });
+
+    it('keeps metadata given as a string', async () => {
+      const { device, turnOn } = setup();
+      const mediaInfo = { CurrentURI: 'x-rincon-queue:RINCON_X#0', CurrentURIMetaData: '' };
+      const state = { volume: 25, transportState: 'PLAYING', mediaInfo };
+      device.GetState.mockResolvedValueOnce(state as never);
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).toHaveBeenCalledWith(state, 60);
     });
   });
 
