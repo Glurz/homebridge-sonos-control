@@ -400,14 +400,27 @@ describe('SonosControlPlatform', () => {
       expect(() => on.getHandler!()).toThrow(notResponding);
       await expect(on.handleSet(true)).rejects.toThrow(notResponding);
     });
-  });
 
-  describe('known bugs', () => {
-    it.fails('does not register two accessories with the same UUID for duplicate switch names', () => {
+    it('does not register two accessories with the same UUID for duplicate switch names', () => {
       const { api } = createPlatform({ switches: [switchConfig(), switchConfig()] });
 
       const uuids = registeredAccessories(api).map(accessory => accessory.UUID);
       expect(new Set(uuids).size).toBe(uuids.length);
+    });
+
+    it('keeps the first of two switches with the same name and skips the second', () => {
+      const { platform, log } = createPlatform({
+        switches: [switchConfig(), switchConfig({ sonosDeviceNames: ['Office'] })],
+      });
+
+      expect(platform.parseConfiguration().switches.map(configured => configured.sonosDeviceNames)).toEqual([['Kitchen']]);
+      expect(log.error).toHaveBeenCalledWith('Switch "%s" is skipped: %s.', 'Kitchen Bell', 'another switch has the same name');
+    });
+
+    it('treats names differing in case as different switches', () => {
+      const { api } = createPlatform({ switches: [switchConfig(), switchConfig({ name: 'kitchen bell' })] });
+
+      expect(registeredAccessories(api)).toHaveLength(2);
     });
   });
 });

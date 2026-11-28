@@ -224,6 +224,7 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
     const switches: Array<SonosSwitch> = [];
     // TODO: validate configuration
     const invalidSwitchNames: string[] = [];
+    const seenNames = new Set<string>();
     if (this.config.notificationSwitches || this.config.trackSwitches) {
       throw new Error('Config schema has changed with version 1.0. Please refer to the documentation.');
     }
@@ -254,6 +255,12 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
         this.log.error('A switch without a name is skipped.');
         return;
       }
+      // The accessory UUID is derived from the name; the first switch keeps the accessory.
+      if (seenNames.has(configuredSwitch.name)) {
+        this.log.error('Switch "%s" is skipped: %s.', configuredSwitch.name, 'another switch has the same name');
+        return;
+      }
+      seenNames.add(configuredSwitch.name);
       const problem = this.findSwitchProblem(configuredSwitch);
       if (problem) {
         this.log.error('Switch "%s" is skipped: %s.', configuredSwitch.name, problem);
