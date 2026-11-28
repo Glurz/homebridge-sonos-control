@@ -7,7 +7,9 @@ import {
   asAccessory, Characteristic, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises, HAPStatus, HapStatusError, Service,
 } from './fakes.js';
 
-const PLUGIN_TRACK = 'spotify:track:plugin-track';
+// Radio streams are played directly; single tracks via the queue (see 'queue').
+const PLUGIN_TRACK = 'x-rincon-mp3radio://http://example.com/plugin-stream';
+const QUEUE_TRACK = 'spotify:track:plugin-track';
 
 function track(overrides: Partial<SonosSwitchTrack> = {}): SonosSwitchTrack {
   return { trackUri: PLUGIN_TRACK, isNativeNotification: false, repeatContinuously: false, ...overrides };
@@ -54,6 +56,12 @@ function setup(
 }
 
 const savedState = (device: FakeSonosDevice) => device.GetState.mock.results[0].value;
+
+// Timer callbacks query the speaker before acting, so let those promises settle.
+const advance = async (ms: number) => {
+  vi.advanceTimersByTime(ms);
+  await flushPromises();
+};
 
 afterEach(() => {
   vi.useRealTimers();
@@ -105,7 +113,7 @@ describe('SonosControlPlatformAccessory', () => {
       await turnOn();
 
       expect(device.GetState).toHaveBeenCalledOnce();
-      expect(device.GetRepeat).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.GetTransportSettings).toHaveBeenCalledOnce();
       expect(device.SetAVTransportURI).toHaveBeenCalledWith(PLUGIN_TRACK);
       expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'REL_TIME', Target: '00:01:00' });
       expect(device.SetVolume).toHaveBeenCalledWith(40);
@@ -129,8 +137,8 @@ describe('SonosControlPlatformAccessory', () => {
     });
 
     it('restores the previous state and repeat mode when the track has stopped', async () => {
-      const { device, on, turnOn } = setup();
-      device.repeat = 'RepeatAll';
+      const { device, on, turnOn } = setup({ tracks: [track({ repeatContinuously: true })] });
+      device.playMode = 'REPEAT_ALL';
 
       await turnOn();
       device.emitTransportState('PLAYING');
@@ -138,7 +146,7 @@ describe('SonosControlPlatformAccessory', () => {
       await flushPromises();
 
       expect(device.RestoreState).toHaveBeenCalledWith(await savedState(device), 60);
-      expect(device.SetRepeat).toHaveBeenLastCalledWith('RepeatAll');
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'REPEAT_ALL' });
       expect(on.value).toBe(false);
     });
 
@@ -173,13 +181,13 @@ describe('SonosControlPlatformAccessory', () => {
 
       await turnOn();
       device.emitTransportState('TRANSITIONING');
-      vi.advanceTimersByTime(5000);
+      await advance(5000);
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled(); // the timer only starts once Sonos reports PLAYING
       device.emitTransportState('PLAYING');
 
-      vi.advanceTimersByTime(1999);
+      await advance(1999);
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
+      await advance(1);
       expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
     });
 
@@ -191,7 +199,7 @@ describe('SonosControlPlatformAccessory', () => {
       device.emitTransportState('PLAYING');
       device.emitTransportState('STOPPED');
       await flushPromises();
-      vi.advanceTimersByTime(5000);
+      await advance(5000);
 
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
     });
@@ -220,7 +228,7 @@ describe('SonosControlPlatformAccessory', () => {
     it.each([
       ['GetTransportInfo', (device: FakeSonosDevice) => device.AVTransportService.GetTransportInfo],
       ['GetState', (device: FakeSonosDevice) => device.GetState],
-      ['GetRepeat', (device: FakeSonosDevice) => device.GetRepeat],
+      ['GetTransportSettings', (device: FakeSonosDevice) => device.AVTransportService.GetTransportSettings],
       ['SetAVTransportURI', (device: FakeSonosDevice) => device.SetAVTransportURI],
       ['Seek', (device: FakeSonosDevice) => device.AVTransportService.Seek],
       ['SetVolume', (device: FakeSonosDevice) => device.SetVolume],
@@ -247,7 +255,7 @@ describe('SonosControlPlatformAccessory', () => {
       await turnOn();
       device.currentUri = 'spotify:track:users-choice';
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
 
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
     });
@@ -259,7 +267,7 @@ describe('SonosControlPlatformAccessory', () => {
 
       await turnOn();
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
 
       expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 'Kitchen', expect.any(Error));
       expect(on.value).toBe(true);
@@ -280,8 +288,8 @@ describe('SonosControlPlatformAccessory', () => {
     });
 
     it('still restores the repeat mode when restoring the state fails', async () => {
-      const { device, log, turnOn } = setup();
-      device.repeat = 'RepeatAll';
+      const { device, log, turnOn } = setup({ tracks: [track({ repeatContinuously: true })] });
+      device.playMode = 'REPEAT_ALL';
       device.RestoreState.mockRejectedValueOnce(new Error('restore failed'));
 
       await turnOn();
@@ -290,14 +298,14 @@ describe('SonosControlPlatformAccessory', () => {
       await flushPromises();
 
       expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Restore failed'), 'Kitchen', expect.any(Error));
-      expect(device.SetRepeat).toHaveBeenLastCalledWith('RepeatAll');
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'REPEAT_ALL' });
     });
 
     it('logs an error when restoring the repeat mode fails', async () => {
-      const { device, log, turnOn } = setup();
+      const { device, log, turnOn } = setup({ tracks: [track({ repeatContinuously: true })] });
 
       await turnOn();
-      device.SetRepeat.mockRejectedValueOnce(new Error('repeat failed'));
+      device.AVTransportService.SetPlayMode.mockRejectedValueOnce(new Error('repeat failed'));
       device.emitTransportState('PLAYING');
       device.emitTransportState('STOPPED');
       await flushPromises();
@@ -326,7 +334,7 @@ describe('SonosControlPlatformAccessory', () => {
 
       await turnOn();
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
       await flushPromises();
 
       expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Error while stopping device'), 'Kitchen', expect.any(Error));
@@ -396,6 +404,464 @@ describe('SonosControlPlatformAccessory', () => {
       expect(on.value).toBe(true);
       expect(await on.getHandler!()).toBe(true);
       expect(device.AVTransportService.Play).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('queue', () => {
+    function queueSetup(trackOverrides: Partial<SonosSwitchTrack> = {}) {
+      const context = setup({ tracks: [track({ trackUri: QUEUE_TRACK, ...trackOverrides })] });
+      const { device } = context;
+      device.queue = ['x-sonos-spotify:users-first', 'x-sonos-spotify:users-second'];
+      device.currentUri = device.queueUri;
+      device.queuePosition = 2;
+      device.playMode = 'SHUFFLE';
+      return context;
+    }
+
+    it('appends a single track to the queue and plays it from there', async () => {
+      const { device, turnOn } = queueSetup({ seekPosition: '00:01:00', volume: 40 });
+
+      await turnOn();
+
+      expect(device.AVTransportService.AddURIToQueue).toHaveBeenCalledWith(expect.objectContaining({
+        EnqueuedURI: expect.stringContaining('spotify:track:plugin-track'),
+        DesiredFirstTrackNumberEnqueued: 0,
+        EnqueueAsNext: false,
+      }));
+      expect(device.queue).toHaveLength(3);
+      expect(device.AVTransportService.SetAVTransportURI).toHaveBeenCalledWith(
+        { InstanceID: 0, CurrentURI: device.queueUri, CurrentURIMetaData: '' });
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenCalledWith({ InstanceID: 0, NewPlayMode: 'NORMAL' });
+      expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '3' });
+      expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'REL_TIME', Target: '00:01:00' });
+      expect(device.SetVolume).toHaveBeenCalledWith(40);
+      expect(device.SetAVTransportURI).not.toHaveBeenCalled();
+
+      const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+      expect(order(device.GetState)).toBeLessThan(order(device.AVTransportService.AddURIToQueue));
+      expect(order(device.AVTransportService.SetPlayMode)).toBeLessThan(order(device.AVTransportService.AddURIToQueue));
+      expect(order(device.AVTransportService.Seek)).toBeLessThan(order(device.AVTransportService.Play));
+    });
+
+    it('removes the track and restores the state and play mode when it has stopped', async () => {
+      const { device, on, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      // Turning shuffle back on reshuffled the queue: the previous track is now the first one.
+      expect(device.queue).toEqual(['x-sonos-spotify:users-second', 'x-sonos-spotify:users-first']);
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'SHUFFLE' });
+      const saved = await savedState(device);
+      expect(device.RestoreState).toHaveBeenCalledWith({ ...saved, positionInfo: { ...saved.positionInfo, Track: 1 } }, 60);
+      expect(device.AVTransportService.Seek).toHaveBeenLastCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '1' });
+      const last = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder.at(-1)!;
+      expect(last(device.AVTransportService.SetPlayMode)).toBeLessThan(last(device.AVTransportService.Seek));
+      expect(last(device.AVTransportService.Seek)).toBeLessThan(last(device.RestoreState));
+      expect(on.value).toBe(false);
+    });
+
+    it('selects the previous track by its number when shuffle was off', async () => {
+      const { device, turnOn } = queueSetup();
+      device.playMode = 'REPEAT_ALL';
+      device.queuePosition = 1;
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.queue).toEqual(['x-sonos-spotify:users-first', 'x-sonos-spotify:users-second']);
+      expect(device.AVTransportService.Seek).toHaveBeenLastCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '1' });
+      expect(device.RestoreState).toHaveBeenCalledWith(await savedState(device), 60);
+      expect(device.ContentDirectoryService.BrowseParsed).toHaveBeenCalledTimes(1); // only the removal check
+    });
+
+    it('keeps the previous track number when the track is no longer in the reshuffled queue', async () => {
+      const { device, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queue[0] = 'x-sonos-spotify:users-replacement'; // users-second, changed in the Sonos app
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).toHaveBeenCalledWith(await savedState(device), 60);
+      expect(device.AVTransportService.Seek).toHaveBeenLastCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '2' });
+    });
+
+    it('searches the reshuffled queue page by page', async () => {
+      const { device, turnOn } = queueSetup();
+      const others = Array.from({ length: 150 }, (_, i) => `x-sonos-spotify:other-${i}`);
+      device.queue = [...others, 'x-sonos-spotify:users-target'];
+      device.queuePosition = device.queue.length;
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      const target = device.queue.indexOf('x-sonos-spotify:users-target') + 1;
+      expect(target).toBeGreaterThan(100);
+      expect(device.AVTransportService.Seek).toHaveBeenLastCalledWith(
+        { InstanceID: 0, Unit: 'TRACK_NR', Target: String(target) });
+    });
+
+    it('restores the full state when its track has played to the end of the queue', async () => {
+      const { device, on, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.finishQueue();
+      await flushPromises();
+
+      expect(device.queue).toHaveLength(2);
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'SHUFFLE' });
+      expect(on.value).toBe(false);
+    });
+
+    it('keeps another source the user switched to when playback stops', async () => {
+      const { device, turnOn } = queueSetup({ volume: 40 });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.currentUri = 'x-rincon-mp3radio://http://example.com/users-radio'; // selected in the Sonos app
+      device.relTime = '0:00:00';
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).not.toHaveBeenCalled();
+      expect(device.SetVolume).toHaveBeenLastCalledWith(25);
+    });
+
+    it('keeps another queue track that stopped in the middle', async () => {
+      const { device, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queuePosition = 1; // selected in the Sonos app
+      device.relTime = '0:00:42';
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).not.toHaveBeenCalled();
+      expect(device.queue).toHaveLength(2);
+    });
+
+    it('keeps another queue track that stopped at its start', async () => {
+      const { device, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queuePosition = 2; // selected in the Sonos app
+      device.relTime = '0:00:00';
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.RestoreState).not.toHaveBeenCalled();
+    });
+
+    it('repeats the track via the play mode', async () => {
+      const { device, turnOn } = queueSetup({ repeatContinuously: true });
+
+      await turnOn();
+
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenCalledWith({ InstanceID: 0, NewPlayMode: 'REPEAT_ONE' });
+      expect(device.SetRepeat).not.toHaveBeenCalled();
+    });
+
+    it('stops the track after stopAfter milliseconds and restores the state', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, turnOn } = queueSetup({ stopAfter: 2000 });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      await advance(2000);
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+      expect(device.queue).toHaveLength(2);
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+    });
+
+    it('keeps another queue track the user selected, but removes its own and restores volume and play mode', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, on, turnOn } = queueSetup({ stopAfter: 2000, volume: 40 });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queuePosition = 1; // selected in the Sonos app
+      await advance(2000);
+
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(device.RestoreState).not.toHaveBeenCalled();
+      expect(device.queue).toHaveLength(2);
+      expect(device.SetVolume).toHaveBeenLastCalledWith(25);
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'SHUFFLE' });
+      expect(on.value).toBe(false);
+    });
+
+    it('stops after stopAfter when the playing track cannot be determined', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, log, turnOn } = queueSetup({ stopAfter: 2000 });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.AVTransportService.GetPositionInfo.mockRejectedValueOnce(new Error('timeout'));
+      await advance(2000);
+
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 'Kitchen', expect.any(Error));
+      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+    });
+
+    it('tells its own entry apart from the same track elsewhere in the queue', async () => {
+      const { device, turnOff, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queue[0] = device.queue[2];
+      device.queuePosition = 1;
+      await turnOff();
+
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+    });
+
+    it('does not remove an entry when the queue has changed in the meantime', async () => {
+      const { device, log, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queue.unshift('x-sonos-spotify:added-by-user');
+      device.queuePosition = 4;
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.AVTransportService.RemoveTrackFromQueue).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('has changed'), 'Kitchen', 'Test Switch');
+    });
+
+    it('removes the track again when playback fails', async () => {
+      const { device, log, on, turnOn } = queueSetup();
+      device.AVTransportService.Play.mockRejectedValueOnce(new Error('play failed'));
+
+      await turnOn();
+
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Error while playing track'), 'Kitchen', expect.any(Error));
+      expect(device.queue).toHaveLength(2);
+      expect(on.value).toBe(false);
+    });
+
+    it('logs an error when the track cannot be removed', async () => {
+      const { device, log, turnOn } = queueSetup();
+
+      await turnOn();
+      device.AVTransportService.RemoveTrackFromQueue.mockRejectedValueOnce(new Error('timeout'));
+      device.emitTransportState('PLAYING');
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not remove'), 'Kitchen', expect.any(Error));
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+    });
+
+    it('stops and restores when the switch is turned off', async () => {
+      const { device, turnOff, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      await turnOff();
+
+      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+      expect(device.queue).toHaveLength(2);
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+    });
+
+    it('does not stop another track the user selected when the switch is turned off', async () => {
+      const { device, turnOff, turnOn } = queueSetup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queuePosition = 1;
+      await turnOff();
+
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(device.RestoreState).not.toHaveBeenCalled();
+      expect(device.queue).toHaveLength(2);
+    });
+
+    it('removes the track of a switch it takes over from', async () => {
+      const { device, addSwitch, turnOn } = queueSetup();
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      await second.turnOn();
+
+      expect(device.queue).toHaveLength(3);
+      expect(device.queue[2]).toContain('spotify:track:doorbell');
+      expect(device.queuePosition).toBe(3);
+    });
+
+    it('plays from the own queue of a group member', async () => {
+      const coordinator = new FakeSonosDevice('Living Room');
+      const member = new FakeSonosDevice('Kitchen').joinGroupOf(coordinator);
+      const { turnOn } = setup({ tracks: [track({ trackUri: QUEUE_TRACK })] }, [member, coordinator]);
+
+      await turnOn();
+
+      expect(member.queue).toHaveLength(1);
+      expect(member.currentUri).toBe(member.queueUri);
+      expect(member.IsCoordinator).toBe(true);
+      expect(coordinator.AVTransportService.AddURIToQueue).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a Spotify track', 'spotify:track:abc', true],
+      ['a Sonos track URI of another service', 'x-sonos-http:librarytrack%3ai.abc.mp4?sid=204&flags=8224&sn=1', true],
+      ['an audio file', 'http://192.168.0.3/doorbell.mp3', true],
+      ['a radio stream URL', 'http://stream.example.com/live', false],
+      ['a TuneIn station', 'x-sonosapi-stream:tunein%3a9464?sid=303&flags=8232&sn=2', false],
+      ['a mp3 radio stream', 'x-rincon-mp3radio://http://stream.example.com/radio.m3u', false],
+      ['a Spotify album', 'spotify:album:abc', false],
+    ])('decides whether %s is played via the queue', async (_name, trackUri, viaQueue) => {
+      const { device, turnOn } = setup({ tracks: [track({ trackUri })] });
+
+      await turnOn();
+
+      expect(device.AVTransportService.AddURIToQueue).toHaveBeenCalledTimes(viaQueue ? 1 : 0);
+      expect(device.SetAVTransportURI).toHaveBeenCalledTimes(viaQueue ? 0 : 1);
+    });
+  });
+
+  describe('the user selected something else in the meantime', () => {
+    it('restores the repeat mode when the user selected something else in the meantime', async () => {
+      const { device, turnOn } = setup({ tracks: [track({ repeatContinuously: true })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.currentUri = 'spotify:track:users-choice';
+      device.emitTransportState('STOPPED');
+      await flushPromises();
+
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'NORMAL' });
+    });
+
+    it('does not stop music the user switched to before stopAfter elapsed', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, turnOn } = setup({ tracks: [track({ stopAfter: 2000 })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      // The user picks another track in the Sonos app; Sonos goes straight to PLAYING without STOPPED.
+      device.currentUri = 'spotify:track:users-choice';
+      device.emitTransportState('TRANSITIONING');
+      device.emitTransportState('PLAYING');
+      await advance(2000);
+
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(device.SetVolume).toHaveBeenLastCalledWith(25);
+    });
+  });
+
+  describe('noticing right away that the user selected something else', () => {
+    it('releases the speaker as soon as another queue track plays', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const { device, on, turnOn } = setup({ tracks: [track({ trackUri: QUEUE_TRACK, stopAfter: 2000, volume: 40 })] });
+      device.queue = ['x-sonos-spotify:users-first'];
+      device.currentUri = device.queueUri;
+      device.playMode = 'REPEAT_ALL';
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.queuePosition = 1; // selected in the Sonos app
+      device.emitTrackUri('x-sonos-spotify:users-first');
+      await flushPromises();
+
+      expect(device.queue).toEqual(['x-sonos-spotify:users-first']);
+      expect(device.SetVolume).toHaveBeenLastCalledWith(25);
+      expect(device.AVTransportService.SetPlayMode).toHaveBeenLastCalledWith({ InstanceID: 0, NewPlayMode: 'REPEAT_ALL' });
+      expect(on.value).toBe(false);
+
+      await advance(2000);
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(device.RestoreState).not.toHaveBeenCalled();
+    });
+
+    it('releases the speaker as soon as the user selects another source', async () => {
+      const { device, on, turnOn } = setup({ tracks: [track({ volume: 40 })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.currentUri = 'x-sonosapi-stream:users-radio';
+      device.emitTrackUri('x-sonosapi-stream:users-radio');
+      await flushPromises();
+
+      expect(device.SetVolume).toHaveBeenLastCalledWith(25);
+      expect(device.RestoreState).not.toHaveBeenCalled();
+      expect(on.value).toBe(false);
+    });
+
+    it('keeps playing when the track URI changes but its own track is still playing', async () => {
+      const { device, on, turnOn } = setup();
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.emitTrackUri('x-sonosapi-hls:next-programme-on-the-plugin-stream');
+      await flushPromises();
+
+      expect(device.SetVolume).not.toHaveBeenCalledWith(25);
+      expect(on.value).toBe(true);
+    });
+
+    it('ignores track changes before its own track plays', async () => {
+      const { device, on, turnOn } = setup({ tracks: [track({ trackUri: QUEUE_TRACK })] });
+      device.queue = ['x-sonos-spotify:users-first'];
+      device.currentUri = device.queueUri;
+      device.AVTransportService.Seek.mockImplementationOnce(async (input: { Target: string }) => {
+        device.emitTrackUri('x-sonos-spotify:users-first'); // reported while the plugin track is still starting
+        await flushPromises();
+        device.queuePosition = Number(input.Target);
+        return true;
+      });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      await flushPromises();
+
+      expect(device.queue).toHaveLength(2);
+      expect(on.value).toBe(true);
+    });
+
+    it('keeps playing when the playing track cannot be determined', async () => {
+      const { device, on, turnOn } = setup({ tracks: [track({ trackUri: QUEUE_TRACK })] });
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.AVTransportService.GetPositionInfo.mockRejectedValueOnce(new Error('timeout'));
+      device.emitTrackUri('x-sonos-spotify:something');
+      await flushPromises();
+
+      expect(on.value).toBe(true);
+      expect(device.queue).toHaveLength(1);
+    });
+
+    it('restores the full state only once when its track plays to the end of the queue', async () => {
+      const { device, log, turnOn } = setup({ tracks: [track({ trackUri: QUEUE_TRACK, volume: 40 })] });
+      device.queue = ['x-sonos-spotify:users-first'];
+      device.currentUri = device.queueUri;
+
+      await turnOn();
+      device.emitTransportState('PLAYING');
+      device.finishQueue(); // STOPPED, then the URI of track 1
+      await flushPromises();
+
+      expect(device.RestoreState).toHaveBeenCalledOnce();
+      expect(device.SetVolume).not.toHaveBeenCalledWith(25);
+      expect(log.debug).not.toHaveBeenCalledWith(expect.stringContaining('plays something else'), expect.anything());
     });
   });
 
@@ -486,9 +952,9 @@ describe('SonosControlPlatformAccessory', () => {
 
       await turnOn();
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(1500);
+      await advance(1500);
       await turnOn();
-      vi.advanceTimersByTime(500);
+      await advance(500);
 
       expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
     });
@@ -498,18 +964,18 @@ describe('SonosControlPlatformAccessory', () => {
     it('stops the first switch and restores the state from before the first switch', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       const { device, addSwitch, ...first } = setup({ tracks: [track({ stopAfter: 2000 })] });
-      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'x-rincon-mp3radio://http://example.com/doorbell' })] });
 
       await first.turnOn();
       const originalState = await savedState(device);
       device.emitTransportState('PLAYING');
       await second.turnOn();
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
 
       expect(first.on.value).toBe(false);
       expect(second.on.value).toBe(true);
-      expect(device.currentUri).toBe('spotify:track:doorbell');
+      expect(device.currentUri).toBe('x-rincon-mp3radio://http://example.com/doorbell');
       expect(device.AVTransportService.Stop).not.toHaveBeenCalled(); // the first switch's stopAfter
 
       device.emitTransportState('STOPPED');
@@ -523,7 +989,7 @@ describe('SonosControlPlatformAccessory', () => {
 
     it('takes over while the first switch is still starting', async () => {
       const { device, addSwitch, ...first } = setup();
-      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'x-rincon-mp3radio://http://example.com/doorbell' })] });
 
       const firstTurnOn = first.turnOn();
       await second.turnOn();
@@ -531,7 +997,7 @@ describe('SonosControlPlatformAccessory', () => {
 
       expect(device.GetState).toHaveBeenCalledOnce();
       expect(device.SetAVTransportURI).toHaveBeenCalledOnce();
-      expect(device.SetAVTransportURI).toHaveBeenCalledWith('spotify:track:doorbell');
+      expect(device.SetAVTransportURI).toHaveBeenCalledWith('x-rincon-mp3radio://http://example.com/doorbell');
       expect(first.on.value).toBe(false);
     });
 
@@ -550,7 +1016,7 @@ describe('SonosControlPlatformAccessory', () => {
 
     it('takes over while the first switch is being turned off', async () => {
       const { device, addSwitch, ...first } = setup();
-      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'spotify:track:doorbell' })] });
+      const second = addSwitch({ name: 'Doorbell', tracks: [track({ trackUri: 'x-rincon-mp3radio://http://example.com/doorbell' })] });
 
       await first.turnOn();
       const originalState = await savedState(device);
@@ -611,13 +1077,13 @@ describe('SonosControlPlatformAccessory', () => {
       vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.99);
       const { turnOn } = setup({
         sonosDeviceNames: ['Kitchen', 'Office'],
-        tracks: [track({ trackUri: 'spotify:track:first' }), track({ trackUri: 'spotify:track:second' })],
+        tracks: [track({ trackUri: 'x-rincon-mp3radio://first' }), track({ trackUri: 'x-rincon-mp3radio://second' })],
       }, [kitchen, office]);
 
       await turnOn();
 
-      expect(kitchen.SetAVTransportURI).toHaveBeenCalledWith('spotify:track:first');
-      expect(office.SetAVTransportURI).toHaveBeenCalledWith('spotify:track:second');
+      expect(kitchen.SetAVTransportURI).toHaveBeenCalledWith('x-rincon-mp3radio://first');
+      expect(office.SetAVTransportURI).toHaveBeenCalledWith('x-rincon-mp3radio://second');
     });
 
   });
@@ -673,7 +1139,7 @@ describe('SonosControlPlatformAccessory', () => {
       await turnOff();
       device.currentUri = 'spotify:track:users-choice';
       device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
 
       expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
       expect(device.Events.listenerCount('transportState')).toBe(0);
@@ -706,7 +1172,7 @@ describe('SonosControlPlatformAccessory', () => {
 
       await turnOn();
       kitchen.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
+      await advance(2000);
       await flushPromises();
 
       expect(kitchen.AVTransportService.Seek).toHaveBeenCalledOnce();
@@ -758,31 +1224,5 @@ describe('SonosControlPlatformAccessory', () => {
       expect(device.RestoreState).toHaveBeenCalled();
     });
 
-    it.fails('restores the repeat mode when the user selected something else in the meantime', async () => {
-      const { device, turnOn } = setup({ tracks: [track({ repeatContinuously: true })] });
-
-      await turnOn();
-      device.emitTransportState('PLAYING');
-      device.currentUri = 'spotify:track:users-choice';
-      device.emitTransportState('STOPPED');
-      await flushPromises();
-
-      expect(device.SetRepeat).toHaveBeenLastCalledWith('Off');
-    });
-
-    it.fails('does not stop music the user switched to before stopAfter elapsed', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const { device, turnOn } = setup({ tracks: [track({ stopAfter: 2000 })] });
-
-      await turnOn();
-      device.emitTransportState('PLAYING');
-      // The user picks another track in the Sonos app; Sonos goes straight to PLAYING without STOPPED.
-      device.currentUri = 'spotify:track:users-choice';
-      device.emitTransportState('TRANSITIONING');
-      device.emitTransportState('PLAYING');
-      vi.advanceTimersByTime(2000);
-
-      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
-    });
   });
 });
