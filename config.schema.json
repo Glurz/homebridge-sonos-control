@@ -47,6 +47,7 @@
             },
             "tracks": {
               "title": "Tracks Configuration",
+              "required": true,
               "description": "If multiple tracks are configured for a switch, a track will be selected at random.",
               "type": "array",
               "minItems": 1,

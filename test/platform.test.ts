@@ -3,7 +3,9 @@ import type { PlatformConfig } from 'homebridge';
 import { CronJob } from 'cron';
 import { SonosEvents } from '@svrooij/sonos/lib/index.js';
 import { SonosControlPlatform } from '../src/platform.js';
-import { asAccessory, asApi, asLog, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises } from './fakes.js';
+import {
+  asAccessory, asApi, asLog, Characteristic, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises, HAPStatus, Service,
+} from './fakes.js';
 
 const sonos = vi.hoisted(() => ({
   discovered: [] as unknown[],
@@ -98,6 +100,7 @@ describe('SonosControlPlatform', () => {
       expect(platform.parseConfiguration()).toEqual({
         sonosDeviceIp: undefined,
         secondarySonosDeviceIp: undefined,
+        invalidSwitchNames: [],
         switches: [{
           name: 'Kitchen Bell',
           sonosDeviceNames: ['Kitchen'],
@@ -155,7 +158,14 @@ describe('SonosControlPlatform', () => {
     it('rejects the pre-1.0 config schema', () => {
       const { api, log } = createPlatform({ notificationSwitches: [switchConfig()] });
 
-      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Config schema has changed'));
+      expect(log.error).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('Config schema has changed'));
+      expect(api.registerPlatformAccessories).not.toHaveBeenCalled();
+    });
+
+    it('logs an unexpected error while reading the configuration', () => {
+      const { api, log } = createPlatform({ switches: 'not a list' });
+
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not read the configuration'), expect.any(String));
       expect(api.registerPlatformAccessories).not.toHaveBeenCalled();
     });
 
@@ -356,13 +366,43 @@ describe('SonosControlPlatform', () => {
     });
   });
 
-  describe('known bugs', () => {
-    it.fails('logs an error for a switch without tracks instead of silently ignoring the whole config', () => {
-      const { log } = createPlatform({ switches: [{ name: 'Broken', sonosDeviceNames: ['Kitchen'] }] });
+  describe('invalid switches', () => {
+    it.each([
+      ['no tracks configured', { tracks: undefined }],
+      ['no tracks configured', { tracks: [] }],
+      ['no Sonos device configured', { sonosDeviceNames: undefined }],
+      ['no Sonos device configured', { sonosDeviceNames: [] }],
+      ['a track has no trackUri', { tracks: [{ nativeNotification: false }] }],
+    ])('skips only the switch with %s', (problem, overrides) => {
+      const { api, log } = createPlatform({
+        switches: [switchConfig({ name: 'Broken', ...overrides }), switchConfig()],
+      });
 
-      expect(log.error).toHaveBeenCalled();
+      expect(log.error).toHaveBeenCalledWith('Switch "%s" is skipped: %s.', 'Broken', problem);
+      expect(registeredAccessories(api).map(accessory => accessory.UUID)).toEqual(['uuid:Kitchen Bell']);
     });
 
+    it('skips a switch without a name', () => {
+      const { api, log } = createPlatform({ switches: [switchConfig({ name: '' }), switchConfig()] });
+
+      expect(log.error).toHaveBeenCalledWith('A switch without a name is skipped.');
+      expect(registeredAccessories(api).map(accessory => accessory.UUID)).toEqual(['uuid:Kitchen Bell']);
+    });
+
+    it('keeps the HomeKit accessory of a skipped switch and reports "No Response"', async () => {
+      const cached = new FakeAccessory('Broken', 'uuid:Broken');
+      cached.addService(Service.Switch);
+      const { api } = createPlatform({ switches: [switchConfig({ name: 'Broken', tracks: [] })] }, [cached]);
+
+      expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled();
+      const on = cached.getService(Service.Switch)!.getCharacteristic(Characteristic.On);
+      const notResponding = expect.objectContaining({ hapStatus: HAPStatus.SERVICE_COMMUNICATION_FAILURE });
+      expect(() => on.getHandler!()).toThrow(notResponding);
+      await expect(on.handleSet(true)).rejects.toThrow(notResponding);
+    });
+  });
+
+  describe('known bugs', () => {
     it.fails('does not register two accessories with the same UUID for duplicate switch names', () => {
       const { api } = createPlatform({ switches: [switchConfig(), switchConfig()] });
 

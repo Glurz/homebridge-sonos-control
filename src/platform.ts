@@ -42,8 +42,9 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
     this.sonosManager = new SonosManager();
     try {
       this.pluginConfiguration = this.parseConfiguration();
-    } catch (_error) {
-      this.pluginConfiguration = {switches: [], sonosDeviceIp: undefined, secondarySonosDeviceIp: undefined};
+    } catch (error) {
+      this.log.error('Could not read the configuration, no switches are set up: %s', error instanceof Error ? error.message : error);
+      this.pluginConfiguration = {switches: [], invalidSwitchNames: [], sonosDeviceIp: undefined, secondarySonosDeviceIp: undefined};
       return;
     }
     if (this.pluginConfiguration.secondarySonosDeviceIp) {
@@ -142,6 +143,20 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
     }
   }
 
+  // config.schema.json only guards the UI form; a hand-edited config.json reaches the plugin unchecked.
+  private findSwitchProblem(configuredSwitch: { sonosDeviceNames?: unknown, tracks?: unknown }) {
+    if (!Array.isArray(configuredSwitch.sonosDeviceNames) || configuredSwitch.sonosDeviceNames.length === 0) {
+      return 'no Sonos device configured';
+    }
+    if (!Array.isArray(configuredSwitch.tracks) || configuredSwitch.tracks.length === 0) {
+      return 'no tracks configured';
+    }
+    if (configuredSwitch.tracks.some(track => !track?.trackUri)) {
+      return 'a track has no trackUri';
+    }
+    return undefined;
+  }
+
   restoreOrRegisterSwitches() {
     const configuredUUIDs: string[] = [];
     for (const configuredSwitch of this.pluginConfiguration.switches) {
@@ -179,6 +194,14 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
       });
     }
 
+    for (const name of this.pluginConfiguration.invalidSwitchNames) {
+      const cachedAccessory = this.accessories.find(accessory => accessory.UUID === this.api.hap.uuid.generate(name));
+      if (cachedAccessory) {
+        configuredUUIDs.push(cachedAccessory.UUID);
+        this.showNoResponse(cachedAccessory);
+      }
+    }
+
     this.accessories.forEach(accessory => {
       if (!configuredUUIDs.includes(accessory.UUID)) {
         this.log.debug(`🗑 Removing non-existing accessory: ${accessory.displayName}`);
@@ -187,12 +210,22 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
     });
   }
 
+  // Kept instead of removed, so the user's automations survive until the config is fixed.
+  private showNoResponse(accessory: PlatformAccessory) {
+    const notResponding = () => {
+      throw new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    };
+    accessory.getService(this.Service.Switch)?.getCharacteristic(this.Characteristic.On)
+      .onGet(notResponding)
+      .onSet(notResponding);
+  }
+
   parseConfiguration(): PluginConfiguration {
     const switches: Array<SonosSwitch> = [];
     // TODO: validate configuration
+    const invalidSwitchNames: string[] = [];
     if (this.config.notificationSwitches || this.config.trackSwitches) {
-      this.log.error('Config schema has changed with version 1.0. Please refer to the documentation.');
-      throw new Error();
+      throw new Error('Config schema has changed with version 1.0. Please refer to the documentation.');
     }
     const hasLegacyCronExpression = this.config.switches?.some(
       (configuredSwitch: { cronExpression?: string }) => Boolean(configuredSwitch.cronExpression),
@@ -217,6 +250,16 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
         repeatContinuously?: boolean;
       }[];
     }) => {
+      if (!configuredSwitch.name) {
+        this.log.error('A switch without a name is skipped.');
+        return;
+      }
+      const problem = this.findSwitchProblem(configuredSwitch);
+      if (problem) {
+        this.log.error('Switch "%s" is skipped: %s.', configuredSwitch.name, problem);
+        invalidSwitchNames.push(configuredSwitch.name);
+        return;
+      }
       switches.push({
         name: configuredSwitch.name,
         sonosDeviceNames: configuredSwitch.sonosDeviceNames,
@@ -236,6 +279,7 @@ export class SonosControlPlatform implements DynamicPlatformPlugin {
 
     return {
       switches: switches,
+      invalidSwitchNames: invalidSwitchNames,
       sonosDeviceIp: this.getValidSonosDeviceIp(),
       secondarySonosDeviceIp: this.getValidSecondarySonosDeviceIp(),
     };
