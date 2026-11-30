@@ -112,6 +112,16 @@ Native notifications are limited in that only MP3 or WAV URIs can be used.
 Non-native notification emulate this behavior and also restore the state of the device before the notification. Non-native notifications support any kind of URI Sonos understands.
 
 Sonos S1 (legacy) devices do not support native notifications.
+
+## How non-native playback works
+Single tracks (e.g. `spotify:track:…`, other music services, audio files like `.mp3`) are appended to the end of the speaker's queue and played from there, so the Sonos app shows title, artist and cover. While the track plays, shuffle and repeat are turned off. Afterwards the track is removed from the queue, and the previous state is restored: music, position, volume and play mode.
+
+Radio stations and streams are played directly, without the queue.
+
+If you select something else in the Sonos app while the plugin's track is playing, the plugin leaves your choice playing, removes its track from the queue, restores volume and play mode, and turns the switch off. It never stops music you selected yourself.
+
+Group members leave their group while the plugin's track plays and rejoin it afterwards.
+
 ## Track URIs
 Sonos understands a variety of Track URIs. Some examples: 
 - `https://myserver.com/some_file.mp3`
@@ -119,6 +129,8 @@ Sonos understands a variety of Track URIs. Some examples:
 - `x-rincon-mp3radio://http://stream.srg-ssr.ch/drs3/mp3_128.m3u`
 
 ℹ️ To easily figure out the track URIs of played tracks, this plugin logs the metadata (incl. track URI) of any song played on your Sonos system to the debug log.
+
+💡 **Radio stations:** the new Sonos app only shows the station name and logo if the station is played via its music service URI, e.g. `x-sonosapi-stream:tunein:9464?sid=303&flags=8232&sn=2` (TuneIn). With a raw stream URL (`x-rincon-mp3radio://…`) the app shows "No content", although the station plays fine. Start the station once in the Sonos app and copy the `TrackUri` from the debug log.
 
 ## 🔗 Links
 
@@ -128,6 +140,10 @@ Sonos understands a variety of Track URIs. Some examples:
 ## 👋 Feedback & Support
 
 If you have questions or issues, create an issue on [GitHub](https://github.com/Glurz/homebridge-sonos-control/issues). Enjoy your Sonos plugin! 🎶
+
+## ☕ Support
+
+If you like this plugin, you can support its development on [Ko-fi](https://ko-fi.com/glurz). Thank you!
 
 ## 🙏🏻 Credits
 

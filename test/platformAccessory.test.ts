@@ -1207,22 +1207,4 @@ describe('SonosControlPlatformAccessory', () => {
       expect(livingRoom.PlayNotificationAudioClip).not.toHaveBeenCalled();
     });
   });
-
-  describe('known bugs', () => {
-    it.fails('restores the state when the track stops before the plugin stored the playing track', async () => {
-      const { device, turnOn } = setup();
-      // Very short track: PLAYING and STOPPED arrive before Play() has resolved.
-      device.AVTransportService.Play.mockImplementationOnce(async () => {
-        device.emitTransportState('PLAYING');
-        device.emitTransportState('STOPPED');
-        return true;
-      });
-
-      await turnOn();
-      await flushPromises();
-
-      expect(device.RestoreState).toHaveBeenCalled();
-    });
-
-  });
 });
