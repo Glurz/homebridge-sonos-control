@@ -32,6 +32,20 @@ jobs:
       - name: Build the project
         run: npm run build
 
+      # Tests what users install: the packed tarball, not the working directory.
+      - name: Check the published package
+        run: |
+          npm pack
+          tar -tzf homebridge-sonos-control-*.tgz | grep -qx 'package/config.schema.json'
+          mkdir "$RUNNER_TEMP/package-check"
+          cd "$RUNNER_TEMP/package-check"
+          npm init -y > /dev/null
+          npm install "$GITHUB_WORKSPACE"/homebridge-sonos-control-*.tgz homebridge
+          node --input-type=module -e "
+            const plugin = await import('homebridge-sonos-control');
+            if (typeof plugin.default !== 'function') throw new Error('plugin entry point missing');
+          "
+
       - name: List, audit, fix outdated dependencies and build again
         run: |
           npm list --outdated

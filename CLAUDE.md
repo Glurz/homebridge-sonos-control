@@ -27,6 +27,7 @@ Tests (`test/*.test.ts`) use fakes from `test/fakes.ts` instead of real Homebrid
 
 - ESM with `moduleResolution: NodeNext`: relative imports and deep imports into `@svrooij/sonos/lib/...` need an explicit `.js` extension.
 - New config options: update `config.schema.json`, parsing/validation in `platform.ts`, and the README tables together.
+- The npm package contains only what `files` in `package.json` lists (`dist`, `config.schema.json`); a new runtime file outside `dist/` must be added there. CI packs, installs and loads the tarball.
 - **Config changes must be non-breaking.** Existing user configs must keep working: new options are optional with a default; renamed options stay accepted (pattern: `cronExpression` → `cronExpressions` in `parseConfiguration()`, mapped with a deprecation warning). A breaking change needs an explicit decision by the maintainer — point it out and ask first.
 - Accessory UUIDs are derived from the switch **name** — renaming a switch creates a new HomeKit accessory (breaks users' automations).
 - Two `SonosManager`s exist because one only discovers one Sonos generation; `secondarySonosDeviceIp` adds S1 alongside S2. Devices are read live from the managers at trigger time (`playableSonosDevices`), never snapshotted; the second speaker of a stereo pair (non-coordinator with the coordinator's name) is skipped.
