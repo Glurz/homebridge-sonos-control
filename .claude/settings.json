@@ -8,7 +8,6 @@
       "Bash(git log:*)"
     ],
     "deny": [
-      "Read(./node_modules/**)",
       "Read(./dist/**)",
       "Read(./package-lock.json)"
     ]
