@@ -280,7 +280,11 @@ export class SonosControlPlatformAccessory {
     ensureCurrent: () => void,
   ) {
     const device = playback.device;
-    await device.AVTransportService.SetAVTransportURI({ InstanceID: 0, CurrentURI: queueUri(device), CurrentURIMetaData: '' });
+    // Setting the queue again would jump to its first track, which the app shows briefly.
+    const media = await device.AVTransportService.GetMediaInfo();
+    if (media.CurrentURI !== queueUri(device)) {
+      await device.AVTransportService.SetAVTransportURI({ InstanceID: 0, CurrentURI: queueUri(device), CurrentURIMetaData: '' });
+    }
     ensureCurrent();
     // Repeat all or shuffle would continue with the user's queue instead of stopping after the plugin track.
     // Set before adding: with shuffle, the returned track number refers to the shuffled order (verified on real devices).

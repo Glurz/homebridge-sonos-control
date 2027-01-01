@@ -420,6 +420,17 @@ describe('SonosControlPlatformAccessory', () => {
       return context;
     }
 
+    it('switches to the queue when the speaker plays something else', async () => {
+      const { device, turnOn } = queueSetup();
+      device.currentUri = 'x-rincon-mp3radio://radio';
+
+      await turnOn();
+
+      expect(device.AVTransportService.SetAVTransportURI).toHaveBeenCalledWith(
+        { InstanceID: 0, CurrentURI: device.queueUri, CurrentURIMetaData: '' });
+      expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '3' });
+    });
+
     it('appends a single track to the queue and plays it from there', async () => {
       const { device, turnOn } = queueSetup({ seekPosition: '00:01:00', volume: 40 });
 
@@ -431,8 +442,7 @@ describe('SonosControlPlatformAccessory', () => {
         EnqueueAsNext: false,
       }));
       expect(device.queue).toHaveLength(3);
-      expect(device.AVTransportService.SetAVTransportURI).toHaveBeenCalledWith(
-        { InstanceID: 0, CurrentURI: device.queueUri, CurrentURIMetaData: '' });
+      expect(device.AVTransportService.SetAVTransportURI).not.toHaveBeenCalled(); // would jump to the first track
       expect(device.AVTransportService.SetPlayMode).toHaveBeenCalledWith({ InstanceID: 0, NewPlayMode: 'NORMAL' });
       expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'TRACK_NR', Target: '3' });
       expect(device.AVTransportService.Seek).toHaveBeenCalledWith({ InstanceID: 0, Unit: 'REL_TIME', Target: '00:01:00' });
