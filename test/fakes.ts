@@ -130,6 +130,20 @@ export const asApi = (api: FakeApi) => api as unknown as API;
 export const asLog = (log: FakeLog) => log as unknown as Logging;
 export const asAccessory = (accessory: FakeAccessory) => accessory as unknown as PlatformAccessory;
 
+// All fake speakers, for the zone group topology every speaker reports.
+const household = new Set<FakeSonosDevice>();
+export const resetHousehold = () => household.clear();
+
+function zoneGroupState() {
+  const devices = [...household];
+  const groups = devices.filter(device => device.IsCoordinator).map(coordinator => {
+    const members = [coordinator, ...devices.filter(device => device.coordinator === coordinator)]
+      .map(member => `<ZoneGroupMember UUID="${member.Uuid}" ZoneName="${member.Name.replace(/&/g, '&amp;')}"/>`);
+    return `<ZoneGroup Coordinator="${coordinator.Uuid}" ID="${coordinator.Uuid}:1">${members.join('')}</ZoneGroup>`;
+  });
+  return `<ZoneGroupState><ZoneGroups>${groups.join('')}</ZoneGroups><VanishedDevices></VanishedDevices></ZoneGroupState>`;
+}
+
 // Transport state events are never emitted automatically, so each test controls their order.
 export class FakeSonosDevice {
   readonly Events = new EventEmitter();
@@ -148,6 +162,7 @@ export class FakeSonosDevice {
   constructor(public readonly Name: string) {
     this.Uuid = `RINCON_${Name}`;
     this.GroupName = Name;
+    household.add(this);
   }
 
   get IsCoordinator() {
@@ -169,8 +184,13 @@ export class FakeSonosDevice {
     return this;
   }
 
-  // Like Sonos: a group member that gets its own URI leaves the group.
+  // Like Sonos: a group member that gets its own URI leaves the group; "x-rincon:<coordinator>" joins a group.
   private setUri(uri: string) {
+    const coordinator = [...household].find(device => uri === `x-rincon:${device.Uuid}`);
+    if (coordinator) {
+      this.joinGroupOf(coordinator);
+      return true;
+    }
     this.currentUri = uri;
     this.coordinator = undefined;
     this.GroupName = this.Name;
@@ -210,6 +230,25 @@ export class FakeSonosDevice {
       this.rewindQueue();
       return true;
     }),
+    // Like Sonos: the new coordinator takes over the group's source and playback.
+    DelegateGroupCoordinationTo: vi.fn(async (input: { NewCoordinator: string, RejoinGroup: boolean }) => {
+      const members = [...household].filter(device => device.coordinator === this);
+      const successor = members.find(member => member.Uuid === input.NewCoordinator);
+      if (!successor) {
+        throw new Error('not a member of the group');
+      }
+      successor.setUri(this.currentUri === this.queueUri ? successor.queueUri : this.currentUri);
+      successor.queue = [...this.queue];
+      successor.queuePosition = this.queuePosition;
+      successor.transportState = this.transportState;
+      members.filter(member => member !== successor).forEach(member => member.joinGroupOf(successor));
+      if (input.RejoinGroup) {
+        this.joinGroupOf(successor);
+      } else {
+        this.transportState = 'STOPPED';
+      }
+      return true;
+    }),
     Seek: vi.fn(async (input: { Unit: string, Target: string }) => {
       if (input.Unit === 'TRACK_NR') {
         this.queuePosition = Number(input.Target);
@@ -217,6 +256,10 @@ export class FakeSonosDevice {
       }
       return true;
     }),
+  };
+
+  readonly ZoneGroupTopologyService = {
+    GetZoneGroupState: vi.fn(async () => ({ ZoneGroupState: zoneGroupState() })),
   };
 
   readonly ContentDirectoryService = {

@@ -8,6 +8,7 @@ import {PreviousDeviceState} from './PreviousDeviceState.js';
 import {SpeakerPlayback} from './SpeakerPlayback.js';
 import {SonosState} from '@svrooij/sonos/lib/models/sonos-state.js';
 import {Track} from '@svrooij/sonos/lib/models/track.js';
+import {readZoneGroups} from './zoneGroups.js';
 
 
 // @svrooij/sonos 2.7.0 writes metadata values into the DIDL-Lite XML unescaped, and Sonos rejects the restore
@@ -211,7 +212,7 @@ export class SonosControlPlatformAccessory {
       playback = {
         owner: this,
         device,
-        previousState: previous?.previousState ?? this.readState(device),
+        previousState: previous?.previousState ?? this.readStateAndLeaveGroup(device),
         end: endPlayback,
         resetSwitch: () => this.resetSwitch(),
       };
@@ -401,7 +402,11 @@ export class SonosControlPlatformAccessory {
         this.platform.log.error('Restore failed on device "%s": %s', device.Name, error);
         return undefined;
       });
-      if (ownTrack) {
+      if (ownTrack && previousState.groupHandedOverTo) {
+        // The group kept playing on the other member, the speaker's own previous source is no longer relevant.
+        await attempt(() => device.SetVolume(previousState.sonosState.volume));
+        await attempt(() => this.rejoinGroup(device, previousState.groupHandedOverTo!));
+      } else if (ownTrack) {
         // track finished playing or manually stopped
         await attempt(() => this.restorePlayMode(device, previousState.playMode));
         let sonosState = previousState.sonosState;
@@ -479,11 +484,42 @@ export class SonosControlPlatformAccessory {
     setImmediate(() => this.sonosSwitchService.getCharacteristic(this.platform.Characteristic.On).updateValue(false));
   }
 
-  private async readState(device: SonosDevice): Promise<PreviousDeviceState> {
+  private async readStateAndLeaveGroup(device: SonosDevice): Promise<PreviousDeviceState> {
     const sonosState = await device.GetState();
     const {PlayMode: playMode} = await device.AVTransportService.GetTransportSettings({ InstanceID: 0 });
     this.platform.log.debug('Stored current state of device "%s" for later restore: %s', device.Name, JSON.stringify(sonosState));
-    return {sonosState, playMode};
+    return {sonosState, playMode, groupHandedOverTo: await this.leaveGroupAsCoordinator(device)};
+  }
+
+  // A new source on the group coordinator plays on the whole group. Handing the group over first keeps it
+  // playing on another member (verified on real devices; BecomeCoordinatorOfStandaloneGroup stops it instead).
+  private async leaveGroupAsCoordinator(device: SonosDevice) {
+    const groups = await readZoneGroups(device);
+    const successor = groups.find(group => group.coordinator === device.Uuid)
+      ?.members.find(member => member.uuid !== device.Uuid);
+    if (!successor) {
+      return undefined;
+    }
+    await device.AVTransportService.DelegateGroupCoordinationTo({
+      InstanceID: 0, NewCoordinator: successor.uuid, RejoinGroup: false,
+    });
+    this.platform.log.debug('Device "%s" handed its group over to "%s".', device.Name, successor.name);
+    return successor.uuid;
+  }
+
+  // Joins the group the former member is in now, as a member. Taking coordination back is unreliable: Sonos sometimes
+  // continues with the speaker's own queue instead, which the plugin's stop has reset to track 1 (verified on real devices).
+  private async rejoinGroup(device: SonosDevice, formerMemberUuid: string) {
+    const groups = await readZoneGroups(device);
+    const group = groups.find(candidate => candidate.members.some(member => member.uuid === formerMemberUuid));
+    if (!group || group.coordinator === device.Uuid) {
+      return;
+    }
+    await device.AVTransportService.SetAVTransportURI({
+      InstanceID: 0, CurrentURI: `x-rincon:${group.coordinator}`, CurrentURIMetaData: '',
+    });
+    this.platform.log.debug('Device "%s" rejoined the group of "%s".', device.Name,
+      group.members.find(member => member.uuid === group.coordinator)?.name ?? group.coordinator);
   }
 
   private playNotification(device: SonosDevice, randomTrack: SonosSwitchTrack) {

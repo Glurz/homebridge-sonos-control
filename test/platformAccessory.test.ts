@@ -4,7 +4,8 @@ import type { SonosControlPlatform } from '../src/platform.js';
 import type { SonosSwitch } from '../src/SonosSwitch.js';
 import type { SonosSwitchTrack } from '../src/SonosSwitchTrack.js';
 import {
-  asAccessory, Characteristic, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises, HAPStatus, HapStatusError, Service,
+  asAccessory, Characteristic, createApi, createLog, FakeAccessory, FakeSonosDevice, flushPromises, HAPStatus, HapStatusError,
+  resetHousehold, Service,
 } from './fakes.js';
 
 // Radio streams are played directly; single tracks via the queue (see 'queue').
@@ -65,6 +66,7 @@ const advance = async (ms: number) => {
 
 afterEach(() => {
   vi.useRealTimers();
+  resetHousehold();
 });
 
 describe('SonosControlPlatformAccessory', () => {
@@ -1205,6 +1207,119 @@ describe('SonosControlPlatformAccessory', () => {
 
       expect(kitchen.PlayNotificationAudioClip).toHaveBeenCalledOnce();
       expect(livingRoom.PlayNotificationAudioClip).not.toHaveBeenCalled();
+    });
+  });
+  describe('group coordinator', () => {
+    function groupedLivingRoom() {
+      const livingRoom = new FakeSonosDevice('Living Room');
+      const kitchen = new FakeSonosDevice('Kitchen').joinGroupOf(livingRoom);
+      return { livingRoom, kitchen };
+    }
+
+    const onLivingRoom = { sonosDeviceNames: ['Living Room'], tracks: [track({ volume: 5 })] };
+
+    async function playAndStop(livingRoom: FakeSonosDevice, between = () => {}) {
+      livingRoom.emitTransportState('PLAYING');
+      between();
+      livingRoom.emitTransportState('STOPPED');
+      await flushPromises();
+      await flushPromises();
+    }
+
+    it('hands the group over to a member first, so the group keeps playing without the speaker', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const { log, turnOn } = setup(onLivingRoom, [livingRoom, kitchen]);
+
+      await turnOn();
+
+      expect(livingRoom.AVTransportService.DelegateGroupCoordinationTo).toHaveBeenCalledWith(
+        { InstanceID: 0, NewCoordinator: kitchen.Uuid, RejoinGroup: false });
+      expect(livingRoom.AVTransportService.DelegateGroupCoordinationTo.mock.invocationCallOrder[0])
+        .toBeLessThan(livingRoom.SetAVTransportURI.mock.invocationCallOrder[0]);
+      expect(kitchen.IsCoordinator).toBe(true);
+      expect(kitchen.currentUri).toBe('x-sonos-spotify:users-own-music');
+      expect(livingRoom.currentUri).toBe(PLUGIN_TRACK);
+      expect(log.error).not.toHaveBeenCalled();
+    });
+
+    it('does not hand anything over when the speaker plays alone', async () => {
+      const livingRoom = new FakeSonosDevice('Living Room');
+      const { turnOn } = setup(onLivingRoom, [livingRoom]);
+
+      await turnOn();
+
+      expect(livingRoom.AVTransportService.DelegateGroupCoordinationTo).not.toHaveBeenCalled();
+    });
+
+    it('rejoins the group as a member afterwards, the former member stays coordinator', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const { log, turnOn } = setup(onLivingRoom, [livingRoom, kitchen]);
+
+      await turnOn();
+      await playAndStop(livingRoom);
+
+      expect(livingRoom.Coordinator).toBe(kitchen);
+      expect(livingRoom.currentUri).toBe(`x-rincon:${kitchen.Uuid}`);
+      expect(kitchen.AVTransportService.DelegateGroupCoordinationTo).not.toHaveBeenCalled();
+      expect(livingRoom.volume).toBe(25);
+      expect(livingRoom.RestoreState).not.toHaveBeenCalled();
+      expect(log.error).not.toHaveBeenCalled();
+    });
+
+    it('joins the group the former member is in now', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const office = new FakeSonosDevice('Office');
+      const { turnOn } = setup(onLivingRoom, [livingRoom, kitchen, office]);
+
+      await turnOn();
+      await playAndStop(livingRoom, () => kitchen.joinGroupOf(office));
+
+      expect(livingRoom.Coordinator).toBe(office);
+    });
+
+    it('stays alone when the former member is gone, only the volume is restored', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const { log, turnOn } = setup(onLivingRoom, [livingRoom, kitchen]);
+
+      await turnOn();
+      livingRoom.ZoneGroupTopologyService.GetZoneGroupState.mockResolvedValue({
+        ZoneGroupState: `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="${livingRoom.Uuid}" ID="x">`
+          + `<ZoneGroupMember UUID="${livingRoom.Uuid}" ZoneName="Living Room"/></ZoneGroup></ZoneGroups></ZoneGroupState>`,
+      });
+      await playAndStop(livingRoom);
+
+      expect(livingRoom.IsCoordinator).toBe(true);
+      expect(livingRoom.volume).toBe(25);
+      expect(log.error).not.toHaveBeenCalled();
+    });
+
+    it('leaves the speaker alone when the user selected something else on it', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const { turnOn } = setup(onLivingRoom, [livingRoom, kitchen]);
+
+      await turnOn();
+      await playAndStop(livingRoom, () => {
+        livingRoom.currentUri = 'x-sonos-spotify:users-new-choice';
+      });
+
+      expect(livingRoom.IsCoordinator).toBe(true);
+      expect(livingRoom.currentUri).toBe('x-sonos-spotify:users-new-choice');
+    });
+
+    it('rejoins the group when another switch took over the speaker meanwhile', async () => {
+      const { livingRoom, kitchen } = groupedLivingRoom();
+      const { addSwitch, turnOn } = setup(onLivingRoom, [livingRoom, kitchen]);
+      const second = addSwitch({
+        ...onLivingRoom, name: 'Second Switch', tracks: [track({ trackUri: 'x-rincon-mp3radio://http://example.com/second' })],
+      });
+
+      await turnOn();
+      livingRoom.emitTransportState('PLAYING');
+      await second.turnOn();
+      await playAndStop(livingRoom);
+
+      expect(livingRoom.AVTransportService.DelegateGroupCoordinationTo).toHaveBeenCalledOnce();
+      expect(livingRoom.Coordinator).toBe(kitchen);
     });
   });
 });

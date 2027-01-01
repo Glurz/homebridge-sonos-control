@@ -120,7 +120,7 @@ Radio stations and streams are played directly, without the queue.
 
 If you select something else in the Sonos app while the plugin's track is playing, the plugin leaves your choice playing, removes its track from the queue, restores volume and play mode, and turns the switch off. It never stops music you selected yourself.
 
-Group members leave their group while the plugin's track plays and rejoin it afterwards.
+A speaker in a group leaves it while the plugin's track plays, and the rest of the group keeps playing. Afterwards the speaker rejoins the group. If the speaker was the group coordinator, it hands the group over to another member first, which stays coordinator afterwards. Like in the Sonos app, that member's own queue is replaced by the group's queue.
 
 ## Track URIs
 Sonos understands a variety of Track URIs. Some examples: 
