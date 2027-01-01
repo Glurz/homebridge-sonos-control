@@ -125,11 +125,14 @@ export class SonosControlPlatformAccessory {
   }
 
   private async stopAfterElapsed(playback: SpeakerPlayback) {
-    if (await this.isOwnTrackPlaying(playback, true)) {
-      await this.stopOwnTrack(playback);
+    if (!await this.isOwnTrackPlaying(playback, true)) {
+      await this.releaseToUser(playback);
       return;
     }
-    await this.releaseToUser(playback);
+    playback.end();
+    playback.resetSwitch();
+    await this.stopOwnTrack(playback);
+    await this.restorePreviousState(playback);
   }
 
   // The user selected something else while the plugin track was playing: leave it playing and end the playback.
@@ -392,7 +395,7 @@ export class SonosControlPlatformAccessory {
     try {
       const previousState = await playback.previousState;
       // After a stop, the queue position no longer tells whether the plugin track was playing (see hasQueueEnded),
-      // so a stop by the plugin itself and the end of the queue count as the plugin track having played.
+      // so ending it by the plugin itself and the end of the queue count as the plugin track having played.
       const ownTrack = playback.stoppedOwnTrack
         || (afterStopped && await this.hasQueueEnded(playback))
         || await this.isOwnTrackPlaying(playback);
@@ -463,16 +466,17 @@ export class SonosControlPlatformAccessory {
     }
   }
 
-  // Stopping queue playback makes Sonos jump back to the first track (verified on real devices),
-  // so the restore can't tell from the position anymore that the plugin track was playing.
+  // A queue track is paused, not stopped: after a stop in the middle of a Spotify track, the restored track plays the
+  // plugin track's audio, although Sonos and the app show the restored one (verified on real devices).
   private async stopOwnTrack(playback: SpeakerPlayback) {
     playback.stoppedOwnTrack = true;
-    await this.stopDevice(playback.device);
-  }
-
-  private async stopDevice(device: SonosDevice) {
+    const device = playback.device;
     try {
-      await device.AVTransportService.Stop({ InstanceID: 0 });
+      if (playback.queuedTrack) {
+        await device.AVTransportService.Pause({ InstanceID: 0 });
+      } else {
+        await device.AVTransportService.Stop({ InstanceID: 0 });
+      }
     } catch (error) {
       this.platform.log.error('Error while stopping device "%s": %s', device.Name, error);
     }

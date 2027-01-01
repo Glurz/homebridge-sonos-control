@@ -272,7 +272,7 @@ describe('SonosControlPlatformAccessory', () => {
       await advance(2000);
 
       expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 'Kitchen', expect.any(Error));
-      expect(on.value).toBe(true);
+      expect(on.value).toBe(false);
       expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
     });
 
@@ -575,17 +575,18 @@ describe('SonosControlPlatformAccessory', () => {
       expect(device.SetRepeat).not.toHaveBeenCalled();
     });
 
-    it('stops the track after stopAfter milliseconds and restores the state', async () => {
+    it('pauses the track after stopAfter milliseconds and restores the state', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const { device, turnOn } = queueSetup({ stopAfter: 2000 });
+      const { device, on, turnOn } = queueSetup({ stopAfter: 2000 });
 
       await turnOn();
       device.emitTransportState('PLAYING');
       await advance(2000);
-      device.emitTransportState('STOPPED');
       await flushPromises();
 
-      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Pause).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
+      expect(on.value).toBe(false);
       expect(device.queue).toHaveLength(2);
       expect(device.RestoreState).toHaveBeenCalledOnce();
     });
@@ -617,7 +618,7 @@ describe('SonosControlPlatformAccessory', () => {
       await advance(2000);
 
       expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 'Kitchen', expect.any(Error));
-      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Pause).toHaveBeenCalledOnce();
     });
 
     it('tells its own entry apart from the same track elsewhere in the queue', async () => {
@@ -670,14 +671,16 @@ describe('SonosControlPlatformAccessory', () => {
       expect(device.RestoreState).toHaveBeenCalledOnce();
     });
 
-    it('stops and restores when the switch is turned off', async () => {
+    // Stopping in the middle of a Spotify track makes the restored track play the plugin track's audio.
+    it('pauses instead of stopping and restores when the switch is turned off', async () => {
       const { device, turnOff, turnOn } = queueSetup();
 
       await turnOn();
       device.emitTransportState('PLAYING');
       await turnOff();
 
-      expect(device.AVTransportService.Stop).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Pause).toHaveBeenCalledOnce();
+      expect(device.AVTransportService.Stop).not.toHaveBeenCalled();
       expect(device.queue).toHaveLength(2);
       expect(device.RestoreState).toHaveBeenCalledOnce();
     });

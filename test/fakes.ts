@@ -226,6 +226,10 @@ export class FakeSonosDevice {
       return true;
     }),
     Play: vi.fn(async (_input: unknown) => true),
+    Pause: vi.fn(async (_input: unknown) => {
+      this.transportState = 'PAUSED_PLAYBACK';
+      return true;
+    }),
     Stop: vi.fn(async (_input: unknown) => {
       this.rewindQueue();
       return true;
